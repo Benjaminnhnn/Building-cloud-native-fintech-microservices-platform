@@ -1,0 +1,48 @@
+groups:
+  - name: fintech-platform
+    rules:
+      - alert: FintechServiceDown
+        expr: up{job="fintech-services"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Fintech service {{ $labels.instance }} is down"
+
+      - alert: HighHttpErrorRate
+        expr: |
+          sum(rate(http_server_requests_seconds_count{job="fintech-services",status=~"5.."}[5m])) by (instance)
+          /
+          clamp_min(sum(rate(http_server_requests_seconds_count{job="fintech-services"}[5m])) by (instance), 0.001) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP 5xx rate is above 1% on {{ $labels.instance }}"
+
+      - alert: HighHttpP99Latency
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_server_requests_seconds_bucket{job="fintech-services"}[5m])) by (le, instance)
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "P99 latency is above 500ms on {{ $labels.instance }}"
+
+      - alert: PodRestartingFrequently
+        expr: increase(kube_pod_container_status_restarts_total[15m]) > 3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container {{ $labels.container }} is restarting frequently"
+
+      - alert: KafkaConsumerLagHigh
+        expr: sum(kafka_consumergroup_lag) by (consumergroup, topic) > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka group {{ $labels.consumergroup }} is lagging on {{ $labels.topic }}"

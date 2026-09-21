@@ -1,0 +1,67 @@
+syntax = "proto3";
+
+package com.fintech.notification.v1;
+
+import "proto/common/v1/common.proto";
+import "google/protobuf/timestamp.proto";
+
+option java_multiple_files = true;
+option java_package = "com.fintech.notification.v1";
+option java_outer_classname = "NotificationProto";
+
+service NotificationService {
+  rpc SendNotification(SendNotificationRequest) returns (NotificationResponse);
+  rpc GetNotification(GetNotificationRequest) returns (NotificationResponse);
+  rpc ListNotifications(ListNotificationsRequest) returns (ListNotificationsResponse);
+  rpc MarkAsRead(MarkAsReadRequest) returns (NotificationResponse);
+}
+
+enum NotificationType {
+  EMAIL = 0;
+  SMS = 1;
+  PUSH = 2;
+}
+
+enum NotificationStatus {
+  PENDING = 0;
+  SENT = 1;
+  DELIVERED = 2;
+  FAILED = 3;
+}
+
+message NotificationResponse {
+  string id = 1;
+  string user_id = 2;
+  NotificationType type = 3;
+  string channel = 4;
+  string subject = 5;
+  string body = 6;
+  NotificationStatus status = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+message SendNotificationRequest {
+  string user_id = 1;
+  NotificationType type = 2;
+  string template_id = 3;
+  map<string, string> variables = 4;
+  int32 priority = 5;
+}
+
+message GetNotificationRequest {
+  string id = 1;
+}
+
+message ListNotificationsRequest {
+  string user_id = 1;
+  com.fintech.common.v1.PaginationRequest pagination = 2;
+}
+
+message ListNotificationsResponse {
+  repeated NotificationResponse notifications = 1;
+  com.fintech.common.v1.PaginationResponse pagination = 2;
+}
+
+message MarkAsReadRequest {
+  string id = 1;
+}

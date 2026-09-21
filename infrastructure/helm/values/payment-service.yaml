@@ -1,0 +1,10 @@
+fullnameOverride: payment-service
+image:
+  repository: 000000000000.dkr.ecr.ap-southeast-1.amazonaws.com/payment-service
+  tag: latest
+service:
+  port: 8084
+env:
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  REDIS_HOST: redis-master
+  REDIS_PORT: "6379"

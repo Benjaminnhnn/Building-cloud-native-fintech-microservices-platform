@@ -1,0 +1,13 @@
+services:
+  user:
+    url: http://localhost:8081
+  account:
+    url: http://localhost:8082
+  transaction:
+    url: http://localhost:8083
+  payment:
+    url: http://localhost:8084
+  ledger:
+    url: http://localhost:8085
+  notification:
+    url: http://localhost:8086

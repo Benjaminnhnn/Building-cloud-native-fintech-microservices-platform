@@ -1,0 +1,22 @@
+{
+  "index_patterns": ["fintech-*-*"],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "index.lifecycle.name": "fintech-logs",
+      "number_of_shards": 1,
+      "number_of_replicas": 0
+    },
+    "mappings": {
+      "properties": {
+        "@timestamp": {"type": "date"},
+        "timestamp": {"type": "date"},
+        "service": {"type": "keyword"},
+        "level": {"type": "keyword"},
+        "traceId": {"type": "keyword"},
+        "spanId": {"type": "keyword"},
+        "message": {"type": "text"}
+      }
+    }
+  }
+}

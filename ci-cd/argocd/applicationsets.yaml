@@ -1,0 +1,88 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: fintech-dev
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - list:
+        elements:
+          - { service: api-gateway }
+          - { service: user-service }
+          - { service: account-service }
+          - { service: transaction-service }
+          - { service: payment-service }
+          - { service: ledger-service }
+          - { service: notification-service }
+  template:
+    metadata:
+      name: "{{ .service }}-dev"
+      labels:
+        environment: dev
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/your-org/k8s-fintech-platform.git
+        targetRevision: main
+        path: infrastructure/helm/fintech-service
+        helm:
+          releaseName: "{{ .service }}"
+          valueFiles:
+            - "../values/{{ .service }}.yaml"
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: fintech-dev
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: fintech-promoted
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - matrix:
+        generators:
+          - list:
+              elements:
+                - { environment: staging }
+                - { environment: production }
+          - list:
+              elements:
+                - { service: api-gateway }
+                - { service: user-service }
+                - { service: account-service }
+                - { service: transaction-service }
+                - { service: payment-service }
+                - { service: ledger-service }
+                - { service: notification-service }
+  template:
+    metadata:
+      name: "{{ .service }}-{{ .environment }}"
+      labels:
+        environment: "{{ .environment }}"
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/your-org/k8s-fintech-platform.git
+        targetRevision: main
+        path: infrastructure/helm/fintech-service
+        helm:
+          releaseName: "{{ .service }}"
+          valueFiles:
+            - "../values/{{ .service }}.yaml"
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "fintech-{{ .environment }}"
+      syncPolicy:
+        syncOptions:
+          - CreateNamespace=true

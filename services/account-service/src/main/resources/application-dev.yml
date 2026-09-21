@@ -1,0 +1,5 @@
+spring:
+  jpa:
+    show-sql: true
+  kafka:
+    bootstrap-servers: localhost:9092

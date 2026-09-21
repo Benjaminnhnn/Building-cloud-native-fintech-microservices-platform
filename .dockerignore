@@ -1,0 +1,8 @@
+.git
+.idea
+.vscode
+**/target
+**/*.iml
+.env
+infrastructure/terraform/**/.terraform
+infrastructure/terraform/**/*.tfstate*

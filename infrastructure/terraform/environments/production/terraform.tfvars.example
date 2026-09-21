@@ -1,0 +1,11 @@
+environment                = "production"
+node_instance_types        = ["m6i.xlarge"]
+node_desired_size          = 6
+node_min_size              = 3
+node_max_size              = 20
+rds_instance_class         = "db.r6g.large"
+redis_node_type            = "cache.r7g.large"
+opensearch_instance_type   = "r6g.large.search"
+database_password          = "CHANGE_ME"
+redis_auth_token           = "CHANGE_ME_16_CHARS"
+opensearch_master_password = "CHANGE_ME_Strong_123!"

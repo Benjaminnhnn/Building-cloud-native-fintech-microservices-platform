@@ -1,0 +1,83 @@
+syntax = "proto3";
+
+package com.fintech.ledger.v1;
+
+import "proto/common/v1/common.proto";
+import "google/protobuf/timestamp.proto";
+
+option java_multiple_files = true;
+option java_package = "com.fintech.ledger.v1";
+option java_outer_classname = "LedgerProto";
+
+service LedgerService {
+  rpc CreateEntry(CreateEntryRequest) returns (LedgerEntryResponse);
+  rpc GetEntry(GetEntryRequest) returns (LedgerEntryResponse);
+  rpc ListEntries(ListEntriesRequest) returns (ListEntriesResponse);
+  rpc GetBalance(GetBalanceRequest) returns (BalanceResponse);
+  rpc GetJournal(GetJournalRequest) returns (JournalResponse);
+}
+
+enum EntryType {
+  DEBIT = 0;
+  CREDIT = 1;
+}
+
+message LedgerEntryResponse {
+  string id = 1;
+  string journal_id = 2;
+  string account_id = 3;
+  EntryType entry_type = 4;
+  com.fintech.common.v1.Money amount = 5;
+  string currency = 6;
+  string description = 7;
+  string reference_id = 8;
+  string reference_type = 9;
+  google.protobuf.Timestamp created_at = 10;
+}
+
+message EntryItem {
+  string account_id = 1;
+  EntryType entry_type = 2;
+  string amount = 3;
+}
+
+message CreateEntryRequest {
+  string journal_id = 1;
+  repeated EntryItem entries = 2;
+}
+
+message GetEntryRequest {
+  string id = 1;
+}
+
+message ListEntriesRequest {
+  string account_id = 1;
+  com.fintech.common.v1.PaginationRequest pagination = 2;
+}
+
+message ListEntriesResponse {
+  repeated LedgerEntryResponse entries = 1;
+  com.fintech.common.v1.PaginationResponse pagination = 2;
+}
+
+message GetBalanceRequest {
+  string account_id = 1;
+}
+
+message BalanceResponse {
+  string account_id = 1;
+  com.fintech.common.v1.Money balance = 2;
+  string currency = 3;
+  google.protobuf.Timestamp as_of = 4;
+}
+
+message GetJournalRequest {
+  string id = 1;
+}
+
+message JournalResponse {
+  string id = 1;
+  repeated LedgerEntryResponse entries = 2;
+  string description = 3;
+  google.protobuf.Timestamp created_at = 4;
+}

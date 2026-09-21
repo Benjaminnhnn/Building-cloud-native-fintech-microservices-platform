@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+package com.fintech.transaction.v1;
+
+import "proto/common/v1/common.proto";
+import "google/protobuf/timestamp.proto";
+
+option java_multiple_files = true;
+option java_package = "com.fintech.transaction.v1";
+option java_outer_classname = "TransactionProto";
+
+service TransactionService {
+  rpc CreateTransaction(CreateTransactionRequest) returns (TransactionResponse);
+  rpc GetTransaction(GetTransactionRequest) returns (TransactionResponse);
+  rpc ListTransactions(ListTransactionsRequest) returns (ListTransactionsResponse);
+  rpc GetTransactionsByAccount(GetTransactionsByAccountRequest) returns (ListTransactionsResponse);
+}
+
+enum TransactionType {
+  TRANSFER = 0;
+  DEPOSIT = 1;
+  WITHDRAWAL = 2;
+}
+
+enum TransactionStatus {
+  PENDING = 0;
+  COMPLETED = 1;
+  FAILED = 2;
+  REVERSED = 3;
+}
+
+message TransactionResponse {
+  string id = 1;
+  string source_account_id = 2;
+  string destination_account_id = 3;
+  com.fintech.common.v1.Money amount = 4;
+  string currency = 5;
+  TransactionType type = 6;
+  TransactionStatus status = 7;
+  string description = 8;
+  string reference_id = 9;
+  google.protobuf.Timestamp created_at = 10;
+}
+
+message CreateTransactionRequest {
+  string source_account_id = 1;
+  string destination_account_id = 2;
+  string amount = 3;
+  string currency = 4;
+  TransactionType type = 5;
+  string description = 6;
+  string idempotency_key = 7;
+}
+
+message GetTransactionRequest {
+  string id = 1;
+}
+
+message ListTransactionsRequest {
+  com.fintech.common.v1.PaginationRequest pagination = 1;
+}
+
+message GetTransactionsByAccountRequest {
+  string account_id = 1;
+  com.fintech.common.v1.PaginationRequest pagination = 2;
+}
+
+message ListTransactionsResponse {
+  repeated TransactionResponse transactions = 1;
+  com.fintech.common.v1.PaginationResponse pagination = 2;
+}

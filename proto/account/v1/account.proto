@@ -1,0 +1,68 @@
+syntax = "proto3";
+
+package com.fintech.account.v1;
+
+import "proto/common/v1/common.proto";
+import "google/protobuf/timestamp.proto";
+
+option java_multiple_files = true;
+option java_package = "com.fintech.account.v1";
+option java_outer_classname = "AccountProto";
+
+service AccountService {
+  rpc CreateAccount(CreateAccountRequest) returns (AccountResponse);
+  rpc GetAccount(GetAccountRequest) returns (AccountResponse);
+  rpc GetAccountsByUser(GetAccountsByUserRequest) returns (ListAccountsResponse);
+  rpc UpdateBalance(UpdateBalanceRequest) returns (AccountResponse);
+  rpc FreezeAccount(FreezeAccountRequest) returns (AccountResponse);
+  rpc CloseAccount(CloseAccountRequest) returns (AccountResponse);
+}
+
+message AccountResponse {
+  string id = 1;
+  string user_id = 2;
+  string account_number = 3;
+  string account_type = 4;
+  com.fintech.common.v1.Money balance = 5;
+  string currency = 6;
+  string status = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+message CreateAccountRequest {
+  string user_id = 1;
+  string account_type = 2;
+  string currency = 3;
+}
+
+message GetAccountRequest {
+  string id = 1;
+}
+
+message GetAccountsByUserRequest {
+  string user_id = 1;
+}
+
+message ListAccountsResponse {
+  repeated AccountResponse accounts = 1;
+}
+
+enum OperationType {
+  CREDIT = 0;
+  DEBIT = 1;
+}
+
+message UpdateBalanceRequest {
+  string account_id = 1;
+  string amount = 2;
+  OperationType operation_type = 3;
+  string reference_id = 4;
+}
+
+message FreezeAccountRequest {
+  string account_id = 1;
+}
+
+message CloseAccountRequest {
+  string account_id = 1;
+}

@@ -1,0 +1,5 @@
+aws_region                 = "ap-southeast-1"
+environment                = "dev"
+database_password          = "replace-with-a-secret-at-least-16-chars"
+redis_auth_token           = "replace-with-a-secret-at-least-16-chars"
+opensearch_master_password = "Replace-With-A-Strong-Password-123!"
