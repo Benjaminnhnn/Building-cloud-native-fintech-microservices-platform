@@ -1,0 +1,163 @@
+// CI cho lab on-prem: test → build image linux/amd64 → push GHCR → cập nhật tag trong Git.
+// ArgoCD trong cluster theo dõi infrastructure/helm/values/onprem/images/ và tự deploy (xem ci-cd/argocd/onprem/).
+//
+// Credentials cần tạo trong Jenkins (Manage Jenkins → Credentials), kiểu "Username with password":
+//   ghcr         : GitHub user + PAT classic scope write:packages        (push image)
+//   github-push  : GitHub user + PAT có quyền ghi nội dung repo          (commit tag GitOps)
+
+def ALL_SERVICES = ['user-service', 'account-service', 'ledger-service', 'payment-service',
+                    'transaction-service', 'notification-service', 'api-gateway']
+
+// Thay đổi ở các đường dẫn này ảnh hưởng mọi service (Maven parent, thư viện dùng chung, proto).
+def SHARED_PATHS = ['pom.xml', 'mvnw', '.mvn/', 'services/common-lib/', 'services/proto-contracts/', 'proto/']
+
+@NonCPS
+String servicePath(String svc) {
+    return svc == 'api-gateway' ? 'api-gateway/' : "services/${svc}/"
+}
+
+@NonCPS
+List<String> selectServices(List<String> changedFiles, List<String> all, List<String> shared) {
+    for (String f : changedFiles) {
+        for (String p : shared) {
+            if (f == p || (p.endsWith('/') && f.startsWith(p))) {
+                return all
+            }
+        }
+    }
+    List<String> picked = []
+    for (String svc : all) {
+        String prefix = servicePath(svc)
+        for (String f : changedFiles) {
+            if (f.startsWith(prefix)) {
+                picked << svc
+                break
+            }
+        }
+    }
+    return picked
+}
+
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        timeout(time: 90, unit: 'MINUTES')
+    }
+
+    // GitHub không gọi webhook được vào Mac, nên Jenkins tự kiểm tra repo mỗi ~2 phút.
+    triggers { pollSCM('H/2 * * * *') }
+
+    parameters {
+        booleanParam(name: 'BUILD_ALL', defaultValue: false, description: 'Build lại cả 7 service (lần chạy đầu tiên tự bật)')
+        booleanParam(name: 'SKIP_TESTS', defaultValue: false, description: 'Bỏ qua mvn verify (chỉ dùng khi cần gấp)')
+    }
+
+    environment {
+        REGISTRY     = 'ghcr.io/benjaminnhnn'          // GHCR yêu cầu owner viết thường
+        GITOPS_DIR   = 'infrastructure/helm/values/onprem/images'
+        TARGET_BRANCH = 'main'
+    }
+
+    stages {
+        stage('Detect changes') {
+            steps {
+                script {
+                    env.IMAGE_TAG = sh(script: 'git rev-parse --short=12 HEAD', returnStdout: true).trim()
+                    def base = env.GIT_PREVIOUS_SUCCESSFUL_COMMIT
+                    List<String> services
+                    if (params.BUILD_ALL || !base) {
+                        services = ALL_SERVICES
+                    } else {
+                        def out = sh(script: "git diff --name-only ${base} HEAD", returnStdout: true).trim()
+                        List<String> changed = out ? out.split('\n') as List<String> : []
+                        // Commit GitOps của Jenkins chỉ sửa GITOPS_DIR nên không khớp service nào → không bị lặp build.
+                        services = selectServices(changed, ALL_SERVICES, SHARED_PATHS)
+                    }
+                    env.SERVICES = services.join(' ')
+                    echo "Tag: ${env.IMAGE_TAG} | Service cần build: ${env.SERVICES ?: '(không có)'}"
+                }
+            }
+        }
+
+        stage('Test') {
+            when { expression { env.SERVICES?.trim() && !params.SKIP_TESTS } }
+            steps {
+                // Chạy native trên Mac (JDK 21 trong image Jenkins). Testcontainers dùng daemon dind.
+                sh './mvnw -B -ntp verify'
+            }
+        }
+
+        stage('Build & push images') {
+            when { expression { env.SERVICES?.trim() } }
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'ghcr', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_TOKEN')]) {
+                    sh '''
+                        set -eu
+                        echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+                        for svc in $SERVICES; do
+                          if [ "$svc" = "api-gateway" ]; then df=api-gateway/Dockerfile; else df="services/$svc/Dockerfile"; fi
+                          echo "==> $svc ($REGISTRY/$svc:$IMAGE_TAG)"
+                          # VM trong cluster là x86_64. Stage Maven chạy native ARM nhờ --platform=$BUILDPLATFORM trong Dockerfile.
+                          docker buildx build --platform linux/amd64 -f "$df" \
+                            -t "$REGISTRY/$svc:$IMAGE_TAG" -t "$REGISTRY/$svc:latest" \
+                            --push .
+                        done
+                        docker logout ghcr.io
+                    '''
+                }
+            }
+        }
+
+        stage('Update GitOps') {
+            when { expression { env.SERVICES?.trim() } }
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'github-push', usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+                    sh '''
+                        set -eu
+                        git config user.name  "jenkins-bot"
+                        git config user.email "jenkins-bot@users.noreply.github.com"
+                        # Token chỉ được đưa cho git qua credential helper, không nằm trong URL hay log.
+                        auth() { git -c credential.helper= -c credential.helper='!f() { echo "username=$GH_USER"; echo "password=$GH_TOKEN"; }; f' "$@"; }
+
+                        auth fetch origin "$TARGET_BRANCH"
+                        git checkout -B jenkins-gitops "origin/$TARGET_BRANCH"
+
+                        for svc in $SERVICES; do
+                          printf '# File này do Jenkins cập nhật tự động (stage "Update GitOps"). ArgoCD đọc tag ở đây để deploy.\\n# Không sửa tay trừ khi muốn rollback về một tag cụ thể.\\nimage:\\n  repository: %s/%s\\n  tag: "%s"\\n' \
+                            "$REGISTRY" "$svc" "$IMAGE_TAG" > "$GITOPS_DIR/$svc.yaml"
+                          git add "$GITOPS_DIR/$svc.yaml"
+                        done
+
+                        if git diff --cached --quiet; then
+                          echo "Tag không đổi, không cần commit."
+                          exit 0
+                        fi
+                        git commit -m "chore(gitops): deploy $IMAGE_TAG ($SERVICES) [skip ci]"
+
+                        # Nếu main vừa có commit mới thì rebase rồi thử lại.
+                        for i in 1 2 3; do
+                          if auth push origin "HEAD:$TARGET_BRANCH"; then exit 0; fi
+                          auth fetch origin "$TARGET_BRANCH"
+                          git rebase "origin/$TARGET_BRANCH"
+                        done
+                        echo "Push GitOps thất bại sau 3 lần thử" >&2
+                        exit 1
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "Xong. ArgoCD sẽ deploy tag ${env.IMAGE_TAG} trong vài phút: kubectl get applications -n argocd"
+        }
+        always {
+            cleanWs(deleteDirs: true, notFailBuild: true)
+        }
+    }
+}

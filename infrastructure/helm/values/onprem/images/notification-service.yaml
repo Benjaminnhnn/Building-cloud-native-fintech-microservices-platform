@@ -1,0 +1,5 @@
+# File này do Jenkins cập nhật tự động (stage "Update GitOps"). ArgoCD đọc tag ở đây để deploy.
+# Không sửa tay trừ khi muốn rollback về một tag cụ thể.
+image:
+  repository: ghcr.io/benjaminnhnn/notification-service
+  tag: "latest"

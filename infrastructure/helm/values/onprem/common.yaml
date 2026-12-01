@@ -1,0 +1,38 @@
+# Values chung cho môi trường on-prem (VMware lab). Ghi đè values gốc (AWS) ở ../<service>.yaml.
+imagePullSecrets:
+  - name: ghcr
+
+image:
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+autoscaling:
+  enabled: false
+
+podDisruptionBudget:
+  enabled: false
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 320Mi
+  limits:
+    cpu: 1000m
+    memory: 640Mi
+
+probes:
+  path: /actuator/health
+  initialDelaySeconds: 120
+  periodSeconds: 15
+
+env:
+  # SerialGC tiết kiệm khoảng 50-100 MB mỗi JVM so với G1 trong container nhỏ
+  JAVA_TOOL_OPTIONS: "-XX:+UseSerialGC -Xss512k -XX:ReservedCodeCacheSize=64m"
+  DB_HOST: pg-rw.fintech-data.svc.cluster.local
+  DB_PORT: "5432"
+  REDIS_HOST: redis.fintech-data.svc.cluster.local
+  REDIS_PORT: "6379"
+  KAFKA_BOOTSTRAP_SERVERS: kafka.fintech-data.svc.cluster.local:9092
+  # Chưa có Jaeger nên tắt sampling, tránh log lỗi export trace
+  MANAGEMENT_TRACING_SAMPLING_PROBABILITY: "0.0"

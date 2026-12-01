@@ -1,0 +1,66 @@
+# Deploy 7 microservice lên namespace "fintech" của lab on-prem bằng GitOps.
+#   kubectl apply -f ci-cd/argocd/onprem/applicationset.yaml
+#
+# Luồng: Jenkins push image lên GHCR → commit tag vào values/onprem/images/<service>.yaml
+#        → ArgoCD thấy Git thay đổi → sync Application tương ứng.
+#
+# RollingSync + maxUpdate: 1 → mỗi lần chỉ sync MỘT service, chờ Healthy rồi mới tới service tiếp theo.
+# Tránh 7 JVM rollout cùng lúc (mỗi service tạm thời có 2 Pod, cần thêm ~3 GB RAM) làm cạn RAM lab.
+# Cần bật applicationsetcontroller.enable.progressive.syncs (đã có trong argocd-values.yaml).
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: fintech-onprem
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - list:
+        elements:
+          - { service: user-service }
+          - { service: account-service }
+          - { service: ledger-service }
+          - { service: payment-service }
+          - { service: transaction-service }
+          - { service: notification-service }
+          - { service: api-gateway }
+  strategy:
+    type: RollingSync
+    rollingSync:
+      steps:
+        - matchExpressions:
+            - key: platform
+              operator: In
+              values: [fintech]
+          maxUpdate: 1
+  template:
+    metadata:
+      name: "{{ .service }}"
+      labels:
+        platform: fintech
+        environment: onprem
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/Benjaminnhnn/Building-cloud-native-fintech-microservices-platform.git
+        targetRevision: main
+        path: infrastructure/helm/fintech-service
+        helm:
+          releaseName: "{{ .service }}"
+          # Chỉ api-gateway có file onprem/<service>.yaml riêng
+          ignoreMissingValueFiles: true
+          # Thứ tự quan trọng: file sau ghi đè file trước (giống script deploy-onprem.sh)
+          valueFiles:
+            - "../values/{{ .service }}.yaml"
+            - "../values/onprem/common.yaml"
+            - "../values/onprem/{{ .service }}.yaml"
+            - "../values/onprem/images/{{ .service }}.yaml"
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: fintech
+      # Với RollingSync, ApplicationSet controller tự kích hoạt sync theo từng bước,
+      # nên không bật syncPolicy.automated ở đây.
+      syncPolicy:
+        syncOptions:
+          - CreateNamespace=false
