@@ -2,4 +2,4 @@
 # Không sửa tay trừ khi muốn rollback về một tag cụ thể.
 image:
   repository: ghcr.io/benjaminnhnn/ledger-service
-  tag: "latest"
+  tag: "5392311f07b3"
