@@ -19,6 +19,10 @@ podAnnotations: {}
 podLabels: {}
 podSecurityContext:
   runAsNonRoot: true
+  # UID/GID dạng số để kubelet kiểm chứng được "không phải root" (khớp USER 10001 trong Dockerfile)
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
   seccompProfile:
     type: RuntimeDefault
 securityContext:
