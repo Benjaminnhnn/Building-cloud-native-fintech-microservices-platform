@@ -7,9 +7,10 @@ COPY . .
 RUN --mount=type=cache,target=/root/.m2 ./mvnw -pl services/account-service -am clean package -DskipTests
 
 FROM eclipse-temurin:21-jre-alpine
-RUN addgroup -S spring && adduser -S spring -G spring
+RUN addgroup -S -g 10001 spring && adduser -S -u 10001 -G spring spring
 WORKDIR /app
 COPY --from=builder /workspace/services/account-service/target/*.jar app.jar
-USER spring:spring
+# UID số để Kubernetes (runAsNonRoot) kiểm chứng được container không chạy bằng root
+USER 10001:10001
 EXPOSE 8082
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "app.jar"]
