@@ -1,0 +1,51 @@
+# Jenkins cho lab fintech, chạy trên Mac bằng Docker Desktop.
+#   cd ci-cd/jenkins && docker compose up -d --build
+#   Mở http://localhost:8090
+#
+# - "docker": Docker-in-Docker. Mọi lệnh docker của Jenkins (buildx, Testcontainers) chạy trong daemon này,
+#   không đụng vào Docker Desktop của Mac. Cache Maven/BuildKit nằm ở volume docker-data.
+# - "jenkins": controller, chạy luôn các job (không cần agent riêng).
+# Hai service dùng chung volume jenkins-data ở cùng đường dẫn, nên bind mount từ workspace vẫn hoạt động.
+name: fintech-jenkins
+
+services:
+  docker:
+    image: docker:dind
+    privileged: true
+    restart: unless-stopped
+    environment:
+      DOCKER_TLS_CERTDIR: /certs
+    volumes:
+      - docker-certs:/certs/client
+      - jenkins-data:/var/jenkins_home
+      - docker-data:/var/lib/docker
+    networks:
+      jenkins:
+        aliases: [docker]
+
+  jenkins:
+    build: .
+    restart: unless-stopped
+    depends_on: [docker]
+    environment:
+      DOCKER_HOST: tcp://docker:2376
+      DOCKER_CERT_PATH: /certs/client
+      DOCKER_TLS_VERIFY: "1"
+      # Container do Testcontainers tạo nằm trong dind, truy cập qua hostname "docker"
+      TESTCONTAINERS_HOST_OVERRIDE: docker
+      JAVA_OPTS: "-Xmx1g -Duser.timezone=Asia/Ho_Chi_Minh"
+    ports:
+      # Chỉ mở trên localhost của Mac. Cổng 8080 để dành cho api-gateway khi chạy docker-compose của app.
+      - "127.0.0.1:8090:8080"
+    volumes:
+      - jenkins-data:/var/jenkins_home
+      - docker-certs:/certs/client:ro
+    networks: [jenkins]
+
+volumes:
+  jenkins-data:
+  docker-certs:
+  docker-data:
+
+networks:
+  jenkins:

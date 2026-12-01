@@ -1,0 +1,51 @@
+# Helm values cho chart argo/argo-cd: bản tối giản cho lab 12 GB RAM (~0.5-0.8 GB tổng).
+#   helm repo add argo https://argoproj.github.io/argo-helm
+#   helm install argocd argo/argo-cd -n argocd --create-namespace -f ci-cd/argocd/onprem/argocd-values.yaml
+#
+# Mọi thành phần đều có requests/limits: thiếu RAM thì pod ArgoCD bị giới hạn/restart,
+# không chèn ép làm app trong namespace fintech bị OOMKilled.
+
+configs:
+  params:
+    # Traefik nhận HTTP rồi chuyển vào, nên argocd-server không tự làm TLS
+    server.insecure: true
+    # Bật Progressive Syncs để ApplicationSet deploy lần lượt từng service (strategy RollingSync)
+    applicationsetcontroller.enable.progressive.syncs: true
+  cm:
+    # Kiểm tra Git mỗi 3 phút (mặc định). Muốn nhanh hơn thì bấm Refresh trên UI.
+    timeout.reconciliation: 180s
+
+# Lab không cần SSO và thông báo
+dex:
+  enabled: false
+notifications:
+  enabled: false
+
+controller:
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { memory: 512Mi }
+
+repoServer:
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits:   { memory: 384Mi }
+
+server:
+  resources:
+    requests: { cpu: 25m, memory: 64Mi }
+    limits:   { memory: 192Mi }
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+    hostname: argocd.fintech.lab
+
+applicationSet:
+  resources:
+    requests: { cpu: 25m, memory: 64Mi }
+    limits:   { memory: 128Mi }
+
+redis:
+  resources:
+    requests: { cpu: 25m, memory: 32Mi }
+    limits:   { memory: 128Mi }

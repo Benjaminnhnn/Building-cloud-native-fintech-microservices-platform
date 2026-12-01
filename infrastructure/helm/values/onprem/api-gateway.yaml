@@ -1,0 +1,10 @@
+ingress:
+  enabled: true
+  className: traefik
+  # Annotation alb.* từ values gốc (AWS) vẫn được giữ khi merge; Traefik bỏ qua chúng.
+  hosts:
+    - host: api.fintech.lab
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
