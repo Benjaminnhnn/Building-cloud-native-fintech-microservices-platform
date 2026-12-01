@@ -11,9 +11,29 @@ configs:
     server.insecure: true
     # Bật Progressive Syncs để ApplicationSet deploy lần lượt từng service (strategy RollingSync)
     applicationsetcontroller.enable.progressive.syncs: true
+    # Giảm số luồng xử lý song song (mặc định 20 / 10 / không giới hạn).
+    # Lab chỉ có 7 Application, nên ít luồng là đủ, đỡ dồn request lên kube-apiserver của control-plane 3 GB.
+    controller.status.processors: 5
+    controller.operation.processors: 2
+    reposerver.parallelism.limit: 1
   cm:
     # Kiểm tra Git mỗi 3 phút (mặc định). Muốn nhanh hơn thì bấm Refresh trên UI.
     timeout.reconciliation: 180s
+    # Không theo dõi các resource thay đổi liên tục mà ArgoCD không quản lý.
+    # Mỗi loại resource bị theo dõi là một watch + cache trên kube-apiserver.
+    resource.exclusions: |
+      - apiGroups: [""]
+        kinds: [Event, Endpoints]
+        clusters: ["*"]
+      - apiGroups: ["events.k8s.io", "discovery.k8s.io", "coordination.k8s.io", "metrics.k8s.io"]
+        kinds: ["*"]
+        clusters: ["*"]
+      - apiGroups: ["authentication.k8s.io", "authorization.k8s.io", "certificates.k8s.io"]
+        kinds: ["*"]
+        clusters: ["*"]
+      - apiGroups: ["crd.projectcalico.org", "projectcalico.org", "operator.tigera.io", "metallb.io", "postgresql.cnpg.io"]
+        kinds: ["*"]
+        clusters: ["*"]
 
 # Lab không cần SSO và thông báo
 dex:
