@@ -2,4 +2,4 @@
 # Không sửa tay trừ khi muốn rollback về một tag cụ thể.
 image:
   repository: ghcr.io/benjaminnhnn/transaction-service
-  tag: "5392311f07b3"
+  tag: "66424a190ed0"
