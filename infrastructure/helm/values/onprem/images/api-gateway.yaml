@@ -2,4 +2,4 @@
 # Không sửa tay trừ khi muốn rollback về một tag cụ thể.
 image:
   repository: ghcr.io/benjaminnhnn/api-gateway
-  tag: "66424a190ed0"
+  tag: "784dd4c1eda1"
