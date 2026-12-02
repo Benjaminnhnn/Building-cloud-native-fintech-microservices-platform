@@ -17,13 +17,12 @@ Tài liệu này hướng dẫn từng bước dựng một cluster Kubernetes t
 7. [Dựng cluster bằng kubeadm](#7-dựng-cluster-bằng-kubeadm)
 8. [Cài các add-on nền tảng](#8-cài-các-add-on-nền-tảng)
 9. [Tầng dữ liệu: PostgreSQL, Kafka, Redis](#9-tầng-dữ-liệu-postgresql-kafka-redis)
-10. [Build image bằng GitHub Actions và đẩy lên GHCR](#10-build-image-bằng-github-actions-và-đẩy-lên-ghcr)
-11. [Deploy 7 microservice bằng Helm](#11-deploy-7-microservice-bằng-helm)
+10. [CI: build image bằng Jenkins trên Mac](#10-ci-build-image-bằng-jenkins-trên-mac)
+11. [CD: deploy 7 microservice bằng ArgoCD](#11-cd-deploy-7-microservice-bằng-argocd)
 12. [Truy cập và kiểm thử](#12-truy-cập-và-kiểm-thử)
 13. [Vận hành hằng ngày](#13-vận-hành-hằng-ngày)
 14. [Xử lý sự cố](#14-xử-lý-sự-cố)
 15. [Lộ trình nâng cấp lên production](#15-lộ-trình-nâng-cấp-lên-production)
-16. [CI/CD với Jenkins trên Mac và ArgoCD](#16-cicd-với-jenkins-trên-mac-và-argocd)
 
 ---
 
@@ -43,13 +42,13 @@ Tài liệu này hướng dẫn từng bước dựng một cluster Kubernetes t
 ```
 Windows 11 (16 GB) + VMware Workstation Pro
 └── VMnet8 (NAT) 192.168.10.0/24, gateway 192.168.10.2
-    ├── k8s-cp-01      192.168.10.10   2 vCPU / 3 GB  / 40 GB    control-plane (có chạy workload)
-    └── k8s-worker-01  192.168.10.11   4 vCPU / 9 GB  / 150 GB   worker
+    ├── k8s-cp-01      192.168.10.10   2 vCPU / 4 GB  / 40 GB    control-plane (có chạy workload nhẹ)
+    └── k8s-worker-01  192.168.10.11   4 vCPU / 8 GB  / 150 GB   worker (7 service Java, tầng dữ liệu)
 
     MetalLB pool : 192.168.10.200 - 192.168.10.210
     Pod CIDR     : 10.244.0.0/16
     Service CIDR : 10.96.0.0/12 (mặc định)
-    Registry     : ghcr.io (image được build trên GitHub Actions)
+    Registry     : ghcr.io (image do Jenkins trên Mac build, ArgoCD deploy)
 ```
 
 ```
@@ -81,15 +80,15 @@ Windows 11 (16 GB) + VMware Workstation Pro
 | Kafka KRaft 1 node | ~0.8 GB |
 | Redis | ~0.1 GB |
 | 7 service Java × ~450 MB | ~3.2 GB |
-| **Tổng** | **~8.2 GB / 12 GB** |
-| ArgoCD bản tối giản (chỉ khi dùng mục 16) | +~0.6 GB → **~8.8 GB / 12 GB** |
+| ArgoCD bản tối giản (không dex, notifications) | ~0.6 GB |
+| **Tổng** | **~8.8 GB / 12 GB** |
 
 Những thứ **cố ý không cài** để tiết kiệm RAM:
 
 - **ELK:** riêng Elasticsearch đã cần khoảng 2 GB.
 - **Jaeger.**
 - **Alertmanager.**
-- **VM build riêng:** Maven build cần 3–4 GB, nên việc build được chuyển lên GitHub Actions.
+- **VM build riêng:** Maven build cần 3–4 GB, nên việc build được chuyển sang Jenkins chạy trên Mac (mục 10).
 
 ### 1.4 Quyết định kiến trúc
 
@@ -103,6 +102,7 @@ Những thứ **cố ý không cài** để tiết kiệm RAM:
 | PostgreSQL dùng CloudNativePG | Operator nhẹ, tự tạo database và secret |
 | Kafka dùng StatefulSet thuần (KRaft) | Strimzi tốn thêm khoảng 700 MB cho operator, quá đắt với 16 GB RAM |
 | Registry là GHCR | Không tốn RAM của laptop, và đúng quy trình CI/CD |
+| CI là Jenkins trên Mac, CD là ArgoCD | Build Maven nặng chạy ngoài cluster. ArgoCD deploy theo Git (GitOps), lần lượt từng service để không cạn RAM |
 
 ---
 
@@ -201,7 +201,7 @@ Trong *File → New Virtual Machine → Custom*:
 | Guest OS | Linux, Ubuntu 64-bit |
 | Tên VM | `k8s-cp-01` |
 | Processors | 1 processor × 2 cores |
-| Memory | 3072 MB |
+| Memory | 4096 MB (control-plane dưới 4 GB sẽ bị quá tải, xem mục 14) |
 | Network | NAT (VMnet8) |
 | Disk | 40 GB, *Store virtual disk as a single file* |
 
@@ -261,7 +261,7 @@ Từ Windows Terminal, kiểm tra SSH bằng lệnh `ssh devops@192.168.10.10`. 
 2. Trong *Edit virtual machine settings → CD/DVD (SATA)*, bỏ tick **Connect at power on** để bản clone không mang theo file ISO cài đặt.
 3. Chọn *VM → Manage → Clone → The current state in the virtual machine → Create a full clone* và đặt tên `k8s-worker-01`.
 4. Trong *VM Settings* của bản clone:
-   - Đặt **4 cores** và **9216 MB** RAM.
+   - Đặt **4 cores** và **8192 MB** RAM.
    - Ở *Network Adapter → Advanced → MAC Address*, bấm **Generate** để có MAC mới.
    - Trong *Hard Disk → Expand*, tăng lên **150 GB**.
 5. Khởi động bản clone và chạy:
@@ -449,7 +449,9 @@ kubectl top nodes     # đợi khoảng 1 phút rồi mới có số liệu
 
 ```bash
 helm repo add metallb https://metallb.github.io/metallb
-helm install metallb metallb/metallb -n metallb-system --create-namespace --wait
+# Lab chỉ dùng chế độ L2, nên tắt FRR (BGP). Pod FRR chạy trên mọi node và tốn RAM vô ích.
+helm install metallb metallb/metallb -n metallb-system --create-namespace --wait \
+  --set frrk8s.enabled=false --set speaker.frr.enabled=false
 
 cat <<'EOF' | kubectl apply -f -
 apiVersion: metallb.io/v1beta1
@@ -517,11 +519,14 @@ Tất cả pod phải ở trạng thái `Running`. RAM đã dùng lúc này vào
 
 ## 9. Tầng dữ liệu: PostgreSQL, Kafka, Redis
 
+> Chạy toàn bộ mục này trên `k8s-cp-01`. Phải làm xong mục 8 trước, nhất là **8.1** (StorageClass để cấp PVC) và **8.6** (operator CloudNativePG).
+
 ### 9.1 Tạo namespace và mật khẩu Redis
 
 ```bash
-kubectl create namespace fintech-data
-kubectl create namespace fintech
+# Dạng "dry-run | apply" chạy lại nhiều lần không báo lỗi nếu namespace đã có
+kubectl create namespace fintech-data --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace fintech      --dry-run=client -o yaml | kubectl apply -f -
 
 REDIS_PASS=$(openssl rand -base64 24 | tr -d '/+=')
 kubectl create secret generic redis -n fintech-data --from-literal=password="$REDIS_PASS"
@@ -530,7 +535,7 @@ echo "$REDIS_PASS"     # lưu lại vào password manager
 
 ### 9.2 Manifest tầng dữ liệu
 
-Tạo file `data-layer.yaml` với nội dung sau:
+Trên `k8s-cp-01`, tạo file `~/data-layer.yaml` (ví dụ `nano ~/data-layer.yaml`, dán nội dung sau rồi lưu bằng `Ctrl+O`, `Enter`, `Ctrl+X`):
 
 ```yaml
 # ---------------- PostgreSQL (CloudNativePG) ----------------
@@ -718,222 +723,234 @@ kubectl create secret generic fintech-platform-secrets -n fintech \
 
 ---
 
-## 10. Build image bằng GitHub Actions và đẩy lên GHCR
+## 10. CI: build image bằng Jenkins trên Mac
 
-Laptop không đủ RAM để vừa chạy cluster vừa build Maven 7 service, nên việc build chạy trên GitHub Actions.
+Laptop Windows không đủ RAM để vừa chạy cluster vừa build Maven 7 service, nên việc build chạy trên **Jenkins trên Mac**. Sau đó **ArgoCD** trong cluster deploy theo Git (mục 11).
 
-> **Phương án thay thế:** build bằng Jenkins trên Mac và deploy bằng ArgoCD, xem **mục 16**. Nếu chọn mục 16 thì bỏ qua 10.1 (vẫn làm 10.2) và 11.3.
+### 10.1 Kiến trúc CI/CD
 
-### 10.1 Workflow
-
-Tạo file `.github/workflows/build-ghcr.yml` trong repo:
-
-```yaml
-name: build-ghcr
-
-on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-
-permissions:
-  contents: read
-  packages: write
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { service: api-gateway,          dockerfile: api-gateway/Dockerfile }
-          - { service: user-service,         dockerfile: services/user-service/Dockerfile }
-          - { service: account-service,      dockerfile: services/account-service/Dockerfile }
-          - { service: transaction-service,  dockerfile: services/transaction-service/Dockerfile }
-          - { service: payment-service,      dockerfile: services/payment-service/Dockerfile }
-          - { service: ledger-service,       dockerfile: services/ledger-service/Dockerfile }
-          - { service: notification-service, dockerfile: services/notification-service/Dockerfile }
-    steps:
-      - uses: actions/checkout@v4
-
-      # GHCR yêu cầu tên owner viết thường
-      - name: Normalize owner
-        run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
-
-      - uses: docker/setup-buildx-action@v3
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          push: true
-          platforms: linux/amd64
-          tags: |
-            ghcr.io/${{ env.OWNER }}/${{ matrix.service }}:${{ github.sha }}
-            ghcr.io/${{ env.OWNER }}/${{ matrix.service }}:latest
-          cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+```
+ Mac (16 GB)                                   GitHub                         Cluster (VMware)
+┌──────────────────────────┐   poll 2 phút   ┌────────────┐   pull Git 3 phút  ┌───────────────────────┐
+│ Jenkins + dind (Docker)  │◄──────────────── │ repo main  │ ─────────────────► │ ArgoCD (ns argocd)    │
+│ 1. mvn verify            │                  │            │                    │  RollingSync: lần lượt │
+│ 2. buildx linux/amd64    │── push image ──► │ GHCR       │ ◄── containerd ─── │  từng service          │
+│ 3. commit tag GitOps     │── git push ────► │ values/... │      pull image    │ 7 service (ns fintech)│
+└──────────────────────────┘                  └────────────┘                    └───────────────────────┘
 ```
 
-Commit và push lên `main`, hoặc vào tab **Actions** chọn **build-ghcr → Run workflow**. Mỗi job mất khoảng 5–10 phút.
+| Thành phần | Chạy ở đâu | RAM |
+|---|---|---|
+| Jenkins controller + dind | Mac | ~1 GB lúc rảnh, 3–5 GB khi build Maven |
+| ArgoCD (đã tắt dex, notifications) | Cluster | ~0.5–0.8 GB, có `limits` |
 
-Image nằm trong *GitHub profile → Packages*. **Giữ package ở chế độ private**, vì đây là hệ thống ngân hàng.
+**ArgoCD không kéo image.** Nó chỉ đọc Git rồi apply manifest, còn containerd trên node mới là thứ pull image từ GHCR.
 
-> **Phương án dự phòng khi không dùng GitHub Actions:** build trên máy Mac hoặc PC khác rồi push thẳng lên GHCR. Nếu build trên Mac Apple Silicon, phải chỉ định kiến trúc amd64 vì VM chạy x86_64:
-> ```bash
-> echo <PAT_write_packages> | docker login ghcr.io -u <github-user> --password-stdin
-> docker buildx build --platform linux/amd64 -f services/user-service/Dockerfile \
->   -t ghcr.io/<github-user>/user-service:1.0.0 --push .
-> ```
+**Các file trong repo:**
 
-### 10.2 Cho cluster quyền pull image
+| File | Vai trò |
+|---|---|
+| [`ci-cd/jenkins/docker-compose.yml`](../ci-cd/jenkins/docker-compose.yml), [`Dockerfile`](../ci-cd/jenkins/Dockerfile), [`plugins.txt`](../ci-cd/jenkins/plugins.txt) | Chạy Jenkins trên Mac |
+| [`ci-cd/jenkins/Jenkinsfile`](../ci-cd/jenkins/Jenkinsfile) | Pipeline: phát hiện service thay đổi → test → build và push → cập nhật tag |
+| [`infrastructure/helm/values/onprem/`](../infrastructure/helm/values/onprem/) | Values on-prem (`common.yaml`, `api-gateway.yaml`) và `images/<service>.yaml` do Jenkins ghi tag |
+| [`ci-cd/argocd/onprem/argocd-values.yaml`](../ci-cd/argocd/onprem/argocd-values.yaml) | Cài ArgoCD bản tối giản |
+| [`ci-cd/argocd/onprem/applicationset.yaml`](../ci-cd/argocd/onprem/applicationset.yaml) | Sinh 7 Application, deploy lần lượt từng cái |
+| [`ci-cd/argocd/onprem/cluster-in-cluster.yaml`](../ci-cd/argocd/onprem/cluster-in-cluster.yaml) | Giới hạn ArgoCD chỉ theo dõi namespace `fintech`, giảm tải cho kube-apiserver |
 
-1. Trên GitHub, vào *Settings → Developer settings → Personal access tokens → Tokens (classic)* và tạo token **chỉ có scope `read:packages`**.
-2. Trên `k8s-cp-01`:
-   ```bash
-   kubectl create secret docker-registry ghcr -n fintech \
-     --docker-server=ghcr.io \
-     --docker-username=<github-user> \
-     --docker-password=<PAT_read_packages>
-   ```
+> **Vì sao Dockerfile có `--platform=$BUILDPLATFORM`:** Mac là ARM (arm64), còn VM là x86_64. Stage Maven chạy native ARM nên nhanh. File JAR không phụ thuộc CPU, nên stage runtime vẫn ra image `linux/amd64`. `--mount=type=cache` giữ lại thư mục `~/.m2` giữa các lần build.
+
+### 10.2 Token GitHub và secret `ghcr` cho cluster
+
+Cần 3 token, mỗi token chỉ có đúng quyền nó cần:
+
+| Token | Loại | Quyền | Dùng ở đâu |
+|---|---|---|---|
+| A, credential `ghcr` | Classic PAT | `write:packages` | Jenkins: push image |
+| B, credential `github-push` | Fine-grained PAT, chỉ cho repo này | *Contents: Read and write* | Jenkins: commit tag GitOps |
+| C | Classic PAT | `read:packages` | Secret `ghcr` trong namespace `fintech`, để node pull image |
+
+**Tạo token classic (A và C):** *GitHub → avatar → Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic)*. Đặt *Note* (`jenkins-ghcr-push` hoặc `k8s-lab-ghcr-pull`), *Expiration* 90 days, chỉ tick đúng scope trong bảng trên, rồi copy token ngay sau khi tạo. Fine-grained token chưa hỗ trợ đầy đủ GHCR, nên A và C phải là token classic.
+
+**Tạo token fine-grained (B):** *Developer settings → Personal access tokens → Fine-grained tokens → Generate new token*. *Resource owner*: tài khoản của bạn. *Repository access*: **Only select repositories** rồi chọn repo này. *Repository permissions*: **Contents: Read and write**.
+
+**Tạo secret `ghcr` bằng token C** (trên `k8s-cp-01`). Image trên GHCR mặc định là private, nên node cần secret này để pull:
+```bash
+read -rs -p "Dán token read:packages: " GHCR_PULL_TOKEN; echo     # nhập ẩn, không lưu vào history
+kubectl create secret docker-registry ghcr -n fintech \
+  --docker-server=ghcr.io \
+  --docker-username=<github-user> \
+  --docker-password="$GHCR_PULL_TOKEN" \
+  --dry-run=client -o yaml | kubectl apply -f -
+unset GHCR_PULL_TOKEN
+kubectl get secret ghcr -n fintech
+```
+Khi token hết hạn, tạo token mới rồi chạy lại đúng các lệnh trên. Tên `ghcr` khớp với `imagePullSecrets` trong `values/onprem/common.yaml`.
+
+Token A và B lưu vào trình quản lý mật khẩu, sẽ được nhập vào Jenkins ở mục 10.4.
+
+### 10.3 Chuẩn bị Mac và GitHub
+
+1. **Docker Desktop:** vào *Settings → Resources → Advanced*, đặt **CPU ≥ 6**, **Memory ≥ 8 GB**, Disk ≥ 64 GB, rồi bấm *Apply & restart*. Kiểm tra bằng `docker info --format '{{.NCPU}} CPU | {{.MemTotal}} bytes'`.
+2. **Tắt workflow GitHub Actions `ci-cd.yml`** (bản AWS/ECR). Workflow này chạy mỗi lần push lên `main` và báo lỗi vì không có credential AWS: *GitHub → Actions → Fintech Platform CI/CD → … → Disable workflow*, hoặc `gh workflow disable "Fintech Platform CI/CD"`.
+3. Cổng **8090** trên Mac phải trống (`lsof -nP -iTCP:8090 -sTCP:LISTEN` không in gì).
+
+### 10.4 Chạy Jenkins và tạo pipeline
+
+```bash
+cd ci-cd/jenkins
+docker compose up -d --build
+docker compose exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
+```
+
+1. Mở `http://localhost:8090` và dán mật khẩu ở trên.
+2. Chọn **Select plugins to install → None** (plugin cần thiết đã được cài sẵn từ `plugins.txt`), rồi tạo user admin.
+3. *Manage Jenkins → Credentials → System → Global → Add Credentials*, kiểu **Username with password**:
+   - ID `ghcr`: username GitHub, password là token A.
+   - ID `github-push`: username GitHub, password là token B.
+4. *New Item* → tên `fintech-cicd` → chọn **Pipeline**:
+   - *Pipeline → Definition*: **Pipeline script from SCM**
+   - *SCM*: Git, *Repository URL*: `https://github.com/Benjaminnhnn/Building-cloud-native-fintech-microservices-platform.git`
+   - *Branch*: `*/main`
+   - *Script Path*: `ci-cd/jenkins/Jenkinsfile`
+5. Bấm **Build Now** một lần để Jenkins đọc `parameters` và `triggers` từ Jenkinsfile. Lần đầu tiên tự build cả 7 service (khoảng 20–40 phút, các lần sau nhanh hơn nhờ cache Maven). Từ lần sau có thể dùng **Build with Parameters → BUILD_ALL**.
+
+Kết quả:
+- Image nằm trong *GitHub profile → Packages*, mỗi service có tag `<commit-sha>` và `latest`. **Giữ package ở chế độ private.**
+- Trên `main` có commit `chore(gitops): deploy <sha> (...) [skip ci]` sửa các file `values/onprem/images/*.yaml`.
+
+**Pipeline tự chọn service cần build** theo các file thay đổi kể từ lần build thành công trước:
+- Sửa `services/user-service/...` thì chỉ build `user-service`.
+- Sửa `pom.xml` gốc, `services/common-lib`, `services/proto-contracts`, `proto/` thì build cả 7.
+- Commit GitOps của Jenkins không khớp service nào nên không bị lặp build.
+
+### 10.5 (Dự phòng) Build tay trên Mac
+
+Dùng khi Jenkins tạm thời không chạy được mà cần đẩy gấp một image:
+```bash
+echo <token_A> | docker login ghcr.io -u <github-user> --password-stdin
+docker buildx build --platform linux/amd64 -f services/user-service/Dockerfile \
+  -t ghcr.io/<github-user-viet-thuong>/user-service:<tag> --push .
+```
+Sau đó sửa `tag:` trong `infrastructure/helm/values/onprem/images/user-service.yaml` rồi push lên `main` để ArgoCD deploy.
 
 ---
 
-## 11. Deploy 7 microservice bằng Helm
+## 11. CD: deploy 7 microservice bằng ArgoCD
 
-Chạy trên `k8s-cp-01`:
+Chạy trên `k8s-cp-01`. Phải làm xong mục 9 (tầng dữ liệu) và có secret `ghcr` (mục 10.2). Mục 10.4 cũng phải build xong ít nhất một lần, để GHCR đã có image.
 
 ```bash
-git clone https://github.com/<github-user>/<repo>.git ~/fintech
+git clone https://github.com/<github-user>/<repo>.git ~/fintech    # lần sau chỉ cần: cd ~/fintech && git pull
 cd ~/fintech
 ```
 
-### 11.1 Values chung cho on-prem
+### 11.1 Values on-prem
 
-File [`infrastructure/helm/values/onprem/common.yaml`](../infrastructure/helm/values/onprem/common.yaml) đã có sẵn trong repo, với nội dung:
+Các file values đã có sẵn trong repo. ArgoCD ghép chúng theo thứ tự, **file sau ghi đè file trước**:
+
+| Thứ tự | File | Nội dung |
+|---|---|---|
+| 1 | `values/<svc>.yaml` | Values gốc (AWS): port, env riêng từng service |
+| 2 | [`values/onprem/common.yaml`](../infrastructure/helm/values/onprem/common.yaml) | Ghi đè `REDIS_HOST: redis-master`, `kafka:9092`, resources, probes, 1 replica, tắt HPA và PDB, `imagePullSecrets: ghcr` |
+| 3 | [`values/onprem/<svc>.yaml`](../infrastructure/helm/values/onprem/api-gateway.yaml) | Tinh chỉnh riêng (hiện chỉ có `api-gateway`: Ingress Traefik, host `api.fintech.lab`) |
+| 4 | `values/onprem/images/<svc>.yaml` | Image và tag trên GHCR, do Jenkins cập nhật |
+
+Nội dung chính của `common.yaml`:
 
 ```yaml
 imagePullSecrets:
   - name: ghcr
-
-image:
-  pullPolicy: IfNotPresent
-
 replicaCount: 1
-
 autoscaling:
   enabled: false
-
 podDisruptionBudget:
   enabled: false
-
 resources:
-  requests:
-    cpu: 50m
-    memory: 320Mi
-  limits:
-    cpu: 1000m
-    memory: 640Mi
-
+  requests: { cpu: 50m, memory: 320Mi }
+  limits:   { cpu: 1000m, memory: 640Mi }
 probes:
   path: /actuator/health
   initialDelaySeconds: 120
   periodSeconds: 15
-
 env:
   # SerialGC tiết kiệm khoảng 50-100 MB mỗi JVM so với G1 trong container nhỏ
   JAVA_TOOL_OPTIONS: "-XX:+UseSerialGC -Xss512k -XX:ReservedCodeCacheSize=64m"
   DB_HOST: pg-rw.fintech-data.svc.cluster.local
-  DB_PORT: "5432"
   REDIS_HOST: redis.fintech-data.svc.cluster.local
-  REDIS_PORT: "6379"
   KAFKA_BOOTSTRAP_SERVERS: kafka.fintech-data.svc.cluster.local:9092
-  # Chưa có Jaeger nên tắt sampling, tránh log lỗi export trace
-  MANAGEMENT_TRACING_SAMPLING_PROBABILITY: "0.0"
+  MANAGEMENT_TRACING_SAMPLING_PROBABILITY: "0.0"     # chưa có Jaeger
 ```
 
-### 11.2 Values riêng cho API Gateway
+Muốn đổi cấu hình on-prem thì sửa các file này, commit lên `main`. ArgoCD sẽ tự áp dụng.
 
-Tạo file `infrastructure/helm/values/onprem/api-gateway.yaml`:
-
-```yaml
-ingress:
-  enabled: true
-  className: traefik
-  hosts:
-    - host: api.fintech.lab
-      paths:
-        - path: /
-          pathType: Prefix
-  tls: []
-```
-
-### 11.3 Script deploy tuần tự
-
-Tạo file `scripts/deploy-onprem.sh`:
+### 11.2 Cài ArgoCD
 
 ```bash
-#!/usr/bin/env bash
-# Deploy lần lượt từng service. Mỗi service phải Ready rồi mới cài service tiếp theo,
-# tránh 7 JVM khởi động cùng lúc tranh nhau 6 vCPU rồi bị liveness probe kill hàng loạt.
-set -euo pipefail
+helm repo add argo https://argoproj.github.io/argo-helm
+helm install argocd argo/argo-cd -n argocd --create-namespace \
+  -f ci-cd/argocd/onprem/argocd-values.yaml --wait --timeout 10m
 
-REGISTRY="${REGISTRY:?Set REGISTRY, ví dụ ghcr.io/<github-user>}"
-TAG="${TAG:-latest}"
-NAMESPACE="${NAMESPACE:-fintech}"
-CHART="infrastructure/helm/fintech-service"
-VALUES_DIR="infrastructure/helm/values"
+# Chỉ cho ArgoCD theo dõi namespace "fintech" (namespaced mode).
+# Bỏ bước này thì ArgoCD watch MỌI resource của cluster, kube-apiserver phình ~1 GB và làm control-plane quá tải.
+kubectl apply -f ci-cd/argocd/onprem/cluster-in-cluster.yaml
+kubectl -n argocd rollout restart statefulset argocd-application-controller
 
-SERVICES=(
-  user-service
-  account-service
-  ledger-service
-  payment-service
-  transaction-service
-  notification-service
-  api-gateway
-)
-
-for svc in "${SERVICES[@]}"; do
-  echo "==> Deploying $svc ($REGISTRY/$svc:$TAG)"
-  extra=()
-  [[ -f "$VALUES_DIR/onprem/$svc.yaml" ]] && extra=(-f "$VALUES_DIR/onprem/$svc.yaml")
-
-  helm upgrade --install "$svc" "$CHART" -n "$NAMESPACE" \
-    -f "$VALUES_DIR/$svc.yaml" \
-    -f "$VALUES_DIR/onprem/common.yaml" \
-    "${extra[@]}" \
-    --set image.repository="$REGISTRY/$svc" \
-    --set image.tag="$TAG"
-
-  kubectl rollout status deployment/"$svc" -n "$NAMESPACE" --timeout=10m
-done
-
-kubectl get pods -n "$NAMESPACE" -o wide
+kubectl get pods -n argocd            # 5 pod Running (không có dex, notifications)
+kubectl top pods -n argocd            # tổng khoảng 300–600 Mi
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
 ```
 
-Chạy script:
+Thêm `argocd.fintech.lab` vào file hosts của Windows (cùng dòng với mục 12.1):
+```
+192.168.10.200  api.fintech.lab grafana.fintech.lab argocd.fintech.lab
+```
+Mở `http://argocd.fintech.lab` và đăng nhập bằng `admin` cùng mật khẩu ở trên. Sau khi đăng nhập, đổi mật khẩu (*User Info → Update password*) rồi xóa secret `argocd-initial-admin-secret`.
+
+### 11.3 Tạo ApplicationSet
 
 ```bash
-chmod +x scripts/deploy-onprem.sh
-REGISTRY=ghcr.io/<github-user-viet-thuong> TAG=latest ./scripts/deploy-onprem.sh
+kubectl apply -f ci-cd/argocd/onprem/applicationset.yaml
+kubectl get applications -n argocd -w
 ```
 
-**Thứ tự các file `-f` rất quan trọng.** Helm merge values theo thứ tự, file sau ghi đè file trước:
+ArgoCD sinh 7 Application và **sync lần lượt từng cái** (`RollingSync`, `maxUpdate: 1`): service trước phải `Healthy` thì mới tới service sau. Lần đầu mất khoảng 15–20 phút vì mỗi JVM khởi động chậm. Deploy lần lượt như vậy để 7 JVM không khởi động cùng lúc, tranh nhau CPU rồi bị liveness probe kill hàng loạt, và cũng để không làm cạn RAM khi rollout.
 
-1. `values/<svc>.yaml`: values gốc (AWS)
-2. `values/onprem/common.yaml`: ghi đè `REDIS_HOST: redis-master`, `kafka:9092`, resources, probes
-3. `values/onprem/<svc>.yaml`: tinh chỉnh riêng (chỉ có api-gateway)
-4. `--set image.*`: image trên GHCR
+Xem tiến độ:
+```bash
+kubectl get applicationset fintech-onprem -n argocd -o jsonpath='{range .status.applicationStatus[*]}{.application}{"\t"}{.status}{"\t"}{.message}{"\n"}{end}'
+kubectl get pods -n fintech -w
+```
 
-> Để triển khai có kiểm soát phiên bản, nên dùng `TAG=<git-sha>` thay vì `latest`. Lý do: với `pullPolicy: IfNotPresent`, tag `latest` sẽ không được pull lại nếu node đã có image đó trong cache.
+### 11.4 Quy trình hằng ngày và rollback
+
+```
+git push lên main  →  (≤2 phút) Jenkins test + build + push GHCR + commit tag
+                   →  (≤3 phút) ArgoCD thấy tag mới → rollout từng service
+```
+
+- Muốn ArgoCD áp dụng ngay, bấm **Refresh** trên UI, hoặc chạy `kubectl -n argocd annotate application <svc> argocd.argoproj.io/refresh=normal --overwrite`.
+- **Rollback:** dùng `git revert` cho commit `chore(gitops)` tương ứng (hoặc sửa tay `tag:` trong `values/onprem/images/<svc>.yaml` về tag cũ), rồi push. ArgoCD sẽ deploy lại tag cũ. Tránh rollback trên UI của ArgoCD vì lần sync sau sẽ quay lại theo Git.
+- Muốn xem đang chạy tag nào: `grep tag infrastructure/helm/values/onprem/images/*.yaml`.
+- **Không dùng `helm install/upgrade` tay** cho 7 service, vì ArgoCD là nơi duy nhất quản lý chúng.
+
+### 11.5 Xử lý sự cố CI/CD
+
+| Triệu chứng | Nguyên nhân | Cách xử lý |
+|---|---|---|
+| Build báo `exec format error` | dind chưa có giả lập amd64 | `docker compose exec jenkins docker run --privileged --rm tonistiigi/binfmt --install amd64` |
+| Test lỗi `Could not find a valid Docker environment` | Testcontainers không kết nối được dind | `docker compose ps` (service `docker` phải chạy), xem biến `DOCKER_HOST` trong compose |
+| Push GHCR `denied` | Token A thiếu `write:packages`, hoặc sai username | Tạo lại PAT, cập nhật credential `ghcr` |
+| Build treo lâu rồi fail với `lookup ghcr.io … no such host` | Mac đổi mạng hoặc ngủ giữa lúc build, DNS trong dind bị mất tạm thời | Kiểm tra `docker compose exec jenkins getent hosts ghcr.io`, rồi bấm **Build Now**. Build sau tự gom mọi thay đổi kể từ lần build thành công trước |
+| Stage *Update GitOps* `403` | Token B thiếu *Contents: write*, hoặc nhánh `main` có branch protection | Sửa quyền token, hoặc cho phép bypass |
+| Jenkins không tự chạy khi push | Chưa chạy lần đầu nên `pollSCM` chưa được đăng ký | Bấm *Build Now* một lần |
+| Application `Unknown`, lỗi `valueFiles` | Thư mục `values/onprem/` chưa có trên `main` | Merge code lên `main` |
+| Application `OutOfSync` mãi không sync | Chưa bật Progressive Syncs | `kubectl -n argocd get cm argocd-cmd-params-cm -o yaml \| grep progressive` phải là `"true"`, rồi `kubectl -n argocd rollout restart deploy argocd-applicationset-controller` |
+| Pod `ImagePullBackOff` | Thiếu secret `ghcr` trong namespace `fintech`, token C hết hạn, hoặc tag chưa được push | Mục 10.2, `kubectl describe pod` |
+| Pod ArgoCD `OOMKilled` | `limits` quá thấp | Tăng `limits.memory` của thành phần đó trong `argocd-values.yaml`, rồi `helm upgrade` |
+| Đã có tag mới trên `main` nhưng app vẫn chạy image cũ, ApplicationSet báo app đó **Progressing** mãi | RollingSync chờ app Healthy rồi mới làm tiếp. App đang chạy image hỏng thì không bao giờ Healthy, nên hàng chờ bị kẹt | Sync tay app đó: `kubectl -n argocd patch application <svc> --type merge -p '{"operation":{"initiatedBy":{"username":"admin"},"sync":{"revision":"main"}}}'` (hoặc nút **Sync** trên UI) |
+| Đang rollout mà `kubectl logs deploy/<svc>` vẫn ra log lỗi cũ | `logs deploy/…` tự chọn một Pod, có thể là Pod cũ | Xem log theo **tên Pod mới**: `kubectl get rs,pods -n fintech -l app.kubernetes.io/instance=<svc>` |
+
+> Muốn bỏ Progressive Syncs (tính năng này của ArgoCD vẫn đang được hoàn thiện): xóa khối `strategy` trong `applicationset.yaml` và thêm `syncPolicy.automated: { prune: true, selfHeal: true }`. Khi đó, mỗi lần nên chỉ đổi tag của 1–2 service để tránh nhiều JVM rollout cùng lúc.
 
 ---
 
@@ -953,8 +970,17 @@ Mở **Notepad bằng quyền Administrator**, sửa file `C:\Windows\System32\d
 # Từ Windows (PowerShell) hoặc từ VM
 curl http://api.fintech.lab/actuator/health
 
-# End-to-end test có sẵn trong repo: đăng ký, đăng nhập, mở tài khoản, chuyển tiền
-GATEWAY_URL=http://api.fintech.lab ./scripts/e2e-test.sh
+# End-to-end test có sẵn trong repo: đăng ký, đăng nhập, mở tài khoản, chuyển tiền.
+# Chạy trên k8s-cp-01 thì VM cần phân giải được api.fintech.lab (Traefik định tuyến theo Host):
+echo "192.168.10.200  api.fintech.lab grafana.fintech.lab argocd.fintech.lab" | sudo tee -a /etc/hosts
+GATEWAY_URL=http://api.fintech.lab ./scripts/e2e-test.sh; echo "exit=$?"     # E2E smoke test passed. / exit=0
+```
+
+Khi tự gọi API bằng `curl`, đặt body JSON trong **dấu nháy đơn**. Trong dấu nháy kép, bash hiểu dấu `!` (ví dụ trong mật khẩu `ChangeMe123!`) là lệnh gọi lại lịch sử, làm hỏng request:
+```bash
+curl -s -H 'Content-Type: application/json' \
+  -d '{"email":"a@b.c","password":"ChangeMe123!","firstName":"A","lastName":"B"}' \
+  http://api.fintech.lab/api/v1/auth/register
 ```
 
 ### 12.3 Swagger từng service (qua port-forward)
@@ -979,78 +1005,6 @@ kubectl port-forward -n fintech svc/user-service 8081:8081
    New-NetFirewallRule -DisplayName "Fintech Lab HTTP" -Direction Inbound -Protocol TCP -LocalPort 80 -Action Allow
    ```
 3. Trên các máy trong LAN, trỏ `api.fintech.lab` về **IP LAN của laptop** trong file hosts.
-
-### 12.6 (Tùy chọn) Truy cập từ xa qua Cloudflare Tunnel
-
-Mục 12.5 chỉ dùng được trong cùng mạng LAN. Muốn SSH vào VM hoặc mở Grafana từ nơi khác (ví dụ từ nhà), dùng **Cloudflare Tunnel**. `cloudflared` chạy trên Windows và **chủ động kết nối ra** Cloudflare, nên không cần mở cổng trên router và đi xuyên được cả NAT của router lẫn NAT của VMnet8.
-
-```
-Máy ở nhà ──► Cloudflare (Access: xác thực email) ◄── cloudflared trên Windows ──► VMnet8 ──► VM
-```
-
-> Nếu laptop Windows nằm trong mạng công ty, hãy hỏi bộ phận IT trước. Tạo tunnel để đi vòng qua tường lửa thường vi phạm chính sách bảo mật.
-
-**Chuẩn bị:**
-
-- Tài khoản Cloudflare và bật **Zero Trust**. Gói Free cho tối đa 50 user, có thể phải khai báo thẻ thanh toán.
-- Laptop Windows luôn bật và không Sleep (đã cấu hình ở mục 3.1).
-- Cách A cần **một domain đã chuyển nameserver về Cloudflare**. Cách B không cần domain.
-
-Cài `cloudflared` trên **Windows** chứ không cài trong VM. Như vậy bạn vẫn vào được VM còn lại khi một VM đang tắt, và không có thêm thành phần nào trên các node Kubernetes.
-
-#### Bước 1: Tạo tunnel (dùng chung cho cả 2 cách)
-
-1. *Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflared*, đặt tên `fintech-lab`. Giao diện mới có thể đặt mục này trong *Networks → Connectors*.
-2. Chọn môi trường **Windows**, copy lệnh có kèm token rồi chạy trong PowerShell (Admin):
-   ```powershell
-   cloudflared.exe service install <TOKEN>
-   ```
-3. Trên dashboard, tunnel phải chuyển sang trạng thái **HEALTHY**.
-
-#### Cách A: Public hostname cho từng dịch vụ (cần domain)
-
-1. Ở tab **Public Hostname** (giao diện mới gọi là *Published application routes*) của tunnel, thêm:
-
-   | Hostname | Service | Ghi chú |
-   |---|---|---|
-   | `ssh-cp.<domain>` | `SSH` → `192.168.10.10:22` | |
-   | `ssh-worker.<domain>` | `SSH` → `192.168.10.11:22` | |
-   | `grafana.<domain>` | `HTTP` → `192.168.10.200:80` | *Additional settings → HTTP Settings → HTTP Host Header* = `grafana.fintech.lab` để Traefik định tuyến đúng |
-
-2. **Bắt buộc:** tạo policy Access cho **mọi** hostname ở trên. Vào *Access → Applications → Add an application → Self-hosted*, thêm các hostname, rồi đặt policy **Allow → Include → Emails →** email của bạn. Nếu không có policy, ai biết hostname cũng truy cập được sshd và Grafana.
-3. Trên máy ở nhà, cài `cloudflared` (macOS: `brew install cloudflared`; Windows: `winget install Cloudflare.cloudflared`), rồi thêm vào `~/.ssh/config`:
-   ```
-   Host ssh-cp.<domain> ssh-worker.<domain>
-     User devops
-     ProxyCommand cloudflared access ssh --hostname %h
-   ```
-4. Kết nối bằng `ssh ssh-cp.<domain>`. Lần đầu trình duyệt sẽ mở trang đăng nhập Cloudflare Access (mã OTP gửi qua email). Grafana thì mở `https://grafana.<domain>` trong trình duyệt.
-
-#### Cách B: Private network + WARP (không cần domain, truy cập cả dải IP)
-
-Cách này cho máy ở nhà truy cập thẳng `192.168.10.0/24` bằng IP, như khi đang ngồi trên laptop Windows.
-
-1. Ở tab **Private Network** của tunnel (giao diện mới: *Networks → Routes → CIDR*), thêm `192.168.10.0/24`.
-2. *Settings → WARP Client → Device enrollment permissions*: thêm policy cho phép email của bạn đăng ký thiết bị.
-3. *Settings → WARP Client → Device settings → Split Tunnels*: danh sách **Exclude** mặc định có `192.168.0.0/16`. **Phải xóa dòng này**, hoặc thay bằng các dải không chứa `192.168.10.0/24`. Nếu không, traffic tới lab sẽ không đi qua tunnel.
-4. Cài **Cloudflare WARP** (app *1.1.1.1*) trên máy ở nhà, chọn *Login to Cloudflare Zero Trust* rồi nhập tên team.
-5. Kiểm tra:
-   ```bash
-   ssh devops@192.168.10.10
-   curl -H 'Host: api.fintech.lab' http://192.168.10.200/actuator/health
-   ```
-   Muốn mở bằng tên miền, thêm `192.168.10.200 api.fintech.lab grafana.fintech.lab` vào file hosts của máy ở nhà.
-
-#### Chọn cách nào
-
-| | Cách A: Public hostname | Cách B: WARP |
-|---|---|---|
-| Cần domain | Có | Không |
-| Phạm vi | Từng dịch vụ đã khai báo | Cả dải `192.168.10.0/24` |
-| Phần mềm trên máy ở nhà | `cloudflared` | App WARP |
-| Phù hợp khi | Chỉ cần SSH hoặc một vài web | Cần SSH, `kubectl` và mọi web như ở LAN |
-
-Gợi ý bảo mật: dù đã có Cloudflare Access, vẫn nên chỉ cho đăng nhập SSH bằng key. Đặt `PasswordAuthentication no` trong `/etc/ssh/sshd_config` trên VM rồi chạy `sudo systemctl restart ssh`.
 
 ---
 
@@ -1077,15 +1031,16 @@ kubectl uncordon k8s-worker-01
 
 ### 13.2 Cập nhật phiên bản app
 
-```bash
-# 1. Push code lên main, GitHub Actions build image mới với tag = commit SHA
-# 2. Trên k8s-cp-01:
-cd ~/fintech && git pull
-REGISTRY=ghcr.io/<github-user> TAG=<commit-sha> ./scripts/deploy-onprem.sh
+Push code lên `main` là đủ. Jenkins build và commit tag mới, sau đó ArgoCD tự deploy (mục 11.4).
 
-# Rollback một service
-helm history transaction-service -n fintech
-helm rollback transaction-service <revision> -n fintech
+```bash
+# Theo dõi
+kubectl get applications -n argocd
+kubectl get pods -n fintech -w
+
+# Rollback một service: revert commit GitOps tương ứng rồi push
+git log --oneline -- infrastructure/helm/values/onprem/images/transaction-service.yaml
+git revert <commit-gitops> && git push
 ```
 
 ### 13.3 Lệnh hay dùng
@@ -1128,10 +1083,11 @@ Ngoài ra, nên chụp snapshot VMware định kỳ, khi các VM đang **tắt**
 | Không có EXTERNAL-IP (`<pending>`) | Chưa áp dụng IPAddressPool của MetalLB | `kubectl get ipaddresspool -n metallb-system` |
 | `ServiceMonitor` lỗi khi `helm install` | Chưa cài kube-prometheus-stack | Làm lại mục 8.5 trước |
 | Cluster chập chờn, etcd timeout | Windows đang swap RAM của VM | Bật "Fit all VM memory into reserved host RAM", đóng bớt ứng dụng trên Windows |
+| `kubectl` báo `TLS handshake timeout`, `kube-controller-manager`/`kube-scheduler` CrashLoopBackOff | Control-plane thiếu RAM: `uptime` load rất cao, `vmstat` cột `bi` đọc đĩa liên tục (page-cache thrashing, không có swap), `kube-apiserver` RSS gần 1 GB | Tăng cp lên **4 GB** (mục 5.1), cài ArgoCD ở namespaced mode (mục 11.2), tắt FRR của MetalLB (mục 8.3). Kiểm tra bằng `free -h`, `uptime`, `vmstat 2 5`, `ps -eo rss,comm --sort=-rss \| head` |
+| VMware báo *Not enough physical memory … decrease to N MB* | Tổng RAM của các VM vượt phần dành sẵn cho VM (mục 4.2) | Đặt đúng 4096 MB + 8192 MB, đóng bớt ứng dụng trên Windows |
 | Sau khi resume VM, pod lỗi kết nối | Giờ hệ thống bị lệch | `timedatectl`, `sudo systemctl restart systemd-timesyncd` |
-| Cloudflare Tunnel ở trạng thái *DOWN* hoặc *INACTIVE* | Service `cloudflared` trên Windows không chạy, Windows đang Sleep | `Get-Service cloudflared`, `Restart-Service cloudflared`, tắt Sleep |
-| Đã bật WARP nhưng không SSH được `192.168.10.x` | `192.168.0.0/16` còn trong danh sách Exclude của Split Tunnels | Xóa dòng đó ở *Settings → WARP Client → Split Tunnels* (mục 12.6) |
-| `cloudflared access ssh` báo lỗi hoặc bị treo | Chưa đăng nhập Access, hoặc thiếu policy cho hostname | Chạy `cloudflared access login https://ssh-cp.<domain>`, kiểm tra Application và policy |
+
+Sự cố về truy cập từ xa (tunnel, WARP) xem [remote-access-cloudflare.md, mục 8](remote-access-cloudflare.md#8-xử-lý-sự-cố).
 
 **Reset cluster để làm lại từ đầu:** rollback về snapshot `node-prepared` (mục 6.4). Hoặc chạy trên cả 2 node:
 
@@ -1148,7 +1104,7 @@ Các bước dưới đây được sắp xếp theo mức độ ưu tiên. Mộ
 
 | # | Hạng mục | Giải pháp đề xuất |
 |---|---|---|
-| 1 | **GitOps** | ✅ Đã có ở mục 16 (Jenkins trên Mac + ArgoCD). Bước tiếp theo: thêm môi trường staging/production và promote tag giữa các môi trường |
+| 1 | **GitOps nhiều môi trường** | Đã có ArgoCD cho lab (mục 11). Bước tiếp theo: thêm staging/production và promote tag giữa các môi trường |
 | 2 | **Quản lý secret** | Sealed Secrets, hoặc External Secrets kết hợp HashiCorp Vault. Chart đã có sẵn template `externalsecret.yaml` |
 | 3 | **TLS** | cert-manager với CA nội bộ, bật `ingress.tls` |
 | 4 | **Probe đúng chuẩn** | Tách `/actuator/health/liveness` và `/actuator/health/readiness`, để Redis hoặc Kafka down không làm restart pod |
@@ -1159,153 +1115,11 @@ Các bước dưới đây được sắp xếp theo mức độ ưu tiên. Mộ
 | 9 | **Storage phân tán** | Longhorn hoặc Rook-Ceph thay local-path, để pod di chuyển giữa node mà không mất dữ liệu |
 | 10 | **Backup và DR** | Velero cho tài nguyên K8s, CNPG backup ra MinIO/S3 kèm WAL archiving (PITR) |
 | 11 | **Bảo mật** | Pod Security Admission (`restricted`), NetworkPolicy deny-by-default, Kyverno, quét image bằng Trivy trong CI |
+| 12 | **Bảo vệ node** | Control-plane có taint, không chạy app. Kubelet đặt `systemReserved`, `kubeReserved` và `evictionHard: memory.available` (ví dụ 300–500 Mi thay vì mặc định 100 Mi), để node evict Pod sớm thay vì rơi vào thrashing |
+
+**Về swap trên production:** tắt swap đổi lại việc node bị OOM hoặc thrashing khi thiếu RAM, thay vì chậm dần. Bật swap **không** phải cách chữa: etcd và kube-apiserver mà bị đẩy ra swap thì vẫn timeout. Cách phòng đúng là control-plane riêng và đủ RAM, `requests` sát thực tế, dành RAM cho hệ thống (hàng 12), và cảnh báo khi RAM node vượt khoảng 85%. Tính năng *NodeSwap* (`LimitedSwap`) chỉ nên cân nhắc cho **worker**, không dùng cho node chạy control-plane hoặc etcd.
 
 Với 7 microservice và đầy đủ HA, cần khoảng **64 GB RAM** (3 control-plane + 3 worker).
-
----
-
-## 16. CI/CD với Jenkins trên Mac và ArgoCD
-
-Mục này thay thế cách build bằng GitHub Actions (mục 10) và cách deploy bằng script tay (mục 11.3). Làm xong mục 9 (tầng dữ liệu) và mục 10.2 (secret `ghcr` để cluster pull image) trước khi bắt đầu.
-
-### 16.1 Kiến trúc
-
-```
- Mac (16 GB)                                   GitHub                         Cluster (VMware)
-┌──────────────────────────┐   poll 2 phút   ┌────────────┐   pull Git 3 phút  ┌───────────────────────┐
-│ Jenkins + dind (Docker)  │◄──────────────── │ repo main  │ ─────────────────► │ ArgoCD (ns argocd)    │
-│ 1. mvn verify            │                  │            │                    │  RollingSync: lần lượt │
-│ 2. buildx linux/amd64    │── push image ──► │ GHCR       │ ◄── containerd ─── │  từng service          │
-│ 3. commit tag GitOps     │── git push ────► │ values/... │      pull image    │ 7 service (ns fintech)│
-└──────────────────────────┘                  └────────────┘                    └───────────────────────┘
-```
-
-| Thành phần | Chạy ở đâu | RAM |
-|---|---|---|
-| Jenkins controller + dind | Mac | ~1 GB lúc rảnh, 3–5 GB khi build Maven |
-| ArgoCD (đã tắt dex, notifications) | Cluster | ~0.5–0.8 GB, có `limits` |
-
-Ngân sách RAM cluster tăng từ ~8.2 lên ~9 GB / 12 GB. **ArgoCD không kéo image.** Nó chỉ đọc Git rồi apply manifest, còn containerd trên node mới là thứ pull image từ GHCR.
-
-**Các file trong repo:**
-
-| File | Vai trò |
-|---|---|
-| [`ci-cd/jenkins/docker-compose.yml`](../ci-cd/jenkins/docker-compose.yml), [`Dockerfile`](../ci-cd/jenkins/Dockerfile), [`plugins.txt`](../ci-cd/jenkins/plugins.txt) | Chạy Jenkins trên Mac |
-| [`ci-cd/jenkins/Jenkinsfile`](../ci-cd/jenkins/Jenkinsfile) | Pipeline: phát hiện service thay đổi → test → build và push → cập nhật tag |
-| [`infrastructure/helm/values/onprem/`](../infrastructure/helm/values/onprem/) | Values on-prem (`common.yaml`, `api-gateway.yaml`) và `images/<service>.yaml` do Jenkins ghi tag |
-| [`ci-cd/argocd/onprem/argocd-values.yaml`](../ci-cd/argocd/onprem/argocd-values.yaml) | Cài ArgoCD bản tối giản |
-| [`ci-cd/argocd/onprem/applicationset.yaml`](../ci-cd/argocd/onprem/applicationset.yaml) | Sinh 7 Application, deploy lần lượt từng cái |
-
-> **Vì sao Dockerfile có `--platform=$BUILDPLATFORM`:** Mac là ARM (arm64), còn VM là x86_64. Stage Maven chạy native ARM nên nhanh. File JAR không phụ thuộc CPU, nên stage runtime vẫn ra image `linux/amd64`. `--mount=type=cache` giữ lại thư mục `~/.m2` giữa các lần build.
-
-### 16.2 Chuẩn bị
-
-1. **Merge code lên `main`.** ArgoCD và Jenkins đều theo dõi nhánh `main`, nên các file ở bảng trên phải có trên `main`.
-2. **Tắt workflow GitHub Actions** để không build hai lần: *GitHub → Actions → chọn workflow → … → Disable workflow*. Với cả `ci-cd.yml` (bản AWS) và `build-ghcr.yml` nếu đã tạo ở mục 10.
-3. **Tạo 2 token trên GitHub:**
-
-   | Credential ID trong Jenkins | Loại token | Quyền |
-   |---|---|---|
-   | `ghcr` | Classic PAT | `write:packages` |
-   | `github-push` | Fine-grained PAT, chỉ cho repo này | *Contents: Read and write* |
-
-4. **Docker Desktop trên Mac:** vào *Settings → Resources* và đặt Memory **≥ 8 GB**, CPU **≥ 6**.
-
-### 16.3 Chạy Jenkins trên Mac
-
-```bash
-cd ci-cd/jenkins
-docker compose up -d --build
-docker compose exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
-```
-
-1. Mở `http://localhost:8090` và dán mật khẩu ở trên.
-2. Chọn **Select plugins to install → None** (plugin cần thiết đã được cài sẵn từ `plugins.txt`), rồi tạo user admin.
-3. *Manage Jenkins → Credentials → System → Global → Add Credentials*, kiểu **Username with password**:
-   - ID `ghcr`: username GitHub, password là PAT `write:packages`.
-   - ID `github-push`: username GitHub, password là fine-grained PAT.
-4. *New Item* → tên `fintech-cicd` → chọn **Pipeline**:
-   - *Pipeline → Definition*: **Pipeline script from SCM**
-   - *SCM*: Git, *Repository URL*: `https://github.com/Benjaminnhnn/Building-cloud-native-fintech-microservices-platform.git`
-   - *Branch*: `*/main`
-   - *Script Path*: `ci-cd/jenkins/Jenkinsfile`
-5. Bấm **Build Now** một lần để Jenkins đọc `parameters` và `triggers` từ Jenkinsfile. Lần đầu tiên tự build cả 7 service (khoảng 20–40 phút, các lần sau nhanh hơn nhờ cache Maven). Từ lần sau có thể dùng **Build with Parameters → BUILD_ALL**.
-
-Khi build xong, trên `main` sẽ có commit `chore(gitops): deploy <sha> (...) [skip ci]` sửa các file `values/onprem/images/*.yaml`.
-
-**Pipeline tự chọn service cần build** theo các file thay đổi kể từ lần build thành công trước:
-- Sửa `services/user-service/...` thì chỉ build `user-service`.
-- Sửa `pom.xml` gốc, `services/common-lib`, `services/proto-contracts`, `proto/` thì build cả 7.
-- Commit GitOps của Jenkins không khớp service nào nên không bị lặp build.
-
-### 16.4 Cài ArgoCD (trên `k8s-cp-01`)
-
-Đặt lệnh `git clone` repo vào `~/fintech` như mục 11 (nếu chưa có), rồi `git pull` để có thư mục `ci-cd/argocd/onprem/`.
-
-```bash
-cd ~/fintech && git pull
-helm repo add argo https://argoproj.github.io/argo-helm
-helm install argocd argo/argo-cd -n argocd --create-namespace \
-  -f ci-cd/argocd/onprem/argocd-values.yaml --wait
-
-kubectl get pods -n argocd            # 5 pod Running (không có dex, notifications)
-kubectl top pods -n argocd            # tổng khoảng 300–600 Mi
-kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
-```
-
-Thêm `argocd.fintech.lab` vào file hosts của Windows (cùng dòng với mục 12.1):
-```
-192.168.10.200  api.fintech.lab grafana.fintech.lab argocd.fintech.lab
-```
-Mở `http://argocd.fintech.lab` và đăng nhập bằng `admin` cùng mật khẩu ở trên. Sau khi đăng nhập, đổi mật khẩu (*User Info → Update password*) rồi xóa secret `argocd-initial-admin-secret`.
-
-### 16.5 Giao việc deploy cho ArgoCD
-
-**Nếu đã deploy bằng script ở mục 11.3**, xóa thông tin release của Helm trước. Lệnh này chỉ xóa *metadata release*, Pod và Service vẫn giữ nguyên. Nếu không xóa, `helm` và ArgoCD sẽ cùng quản lý một tài nguyên:
-```bash
-kubectl delete secret -n fintech -l owner=helm
-```
-Từ giờ **không chạy `scripts/deploy-onprem.sh` nữa**.
-
-Tạo ApplicationSet:
-```bash
-kubectl apply -f ci-cd/argocd/onprem/applicationset.yaml
-kubectl get applications -n argocd -w
-```
-
-ArgoCD sinh 7 Application và **sync lần lượt từng cái** (`RollingSync`, `maxUpdate: 1`): service trước phải `Healthy` thì mới tới service sau. Lần đầu mất khoảng 15–20 phút vì mỗi JVM khởi động chậm. Xem tiến độ:
-```bash
-kubectl get applicationset fintech-onprem -n argocd -o jsonpath='{range .status.applicationStatus[*]}{.application}{"\t"}{.status}{"\t"}{.message}{"\n"}{end}'
-kubectl get pods -n fintech -w
-```
-
-### 16.6 Quy trình hằng ngày
-
-```
-git push lên main  →  (≤2 phút) Jenkins test + build + push GHCR + commit tag
-                   →  (≤3 phút) ArgoCD thấy tag mới → rollout từng service
-```
-
-- Muốn ArgoCD áp dụng ngay, bấm **Refresh** trên UI, hoặc chạy `kubectl -n argocd annotate application <svc> argocd.argoproj.io/refresh=normal --overwrite`.
-- **Rollback:** dùng `git revert` cho commit `chore(gitops)` tương ứng (hoặc sửa tay `tag:` trong `values/onprem/images/<svc>.yaml` về tag cũ), rồi push. ArgoCD sẽ deploy lại tag cũ. Tránh rollback trên UI của ArgoCD vì lần sync sau sẽ quay lại theo Git.
-- Muốn xem đang chạy tag nào: `grep tag infrastructure/helm/values/onprem/images/*.yaml`.
-
-### 16.7 Xử lý sự cố
-
-| Triệu chứng | Nguyên nhân | Cách xử lý |
-|---|---|---|
-| Build báo `exec format error` | dind chưa có giả lập amd64 | `docker compose exec jenkins docker run --privileged --rm tonistiigi/binfmt --install amd64` |
-| Test lỗi `Could not find a valid Docker environment` | Testcontainers không kết nối được dind | `docker compose ps` (service `docker` phải chạy), xem biến `DOCKER_HOST` trong compose |
-| Push GHCR `denied` | Token `ghcr` thiếu `write:packages`, hoặc sai username | Tạo lại PAT, cập nhật credential |
-| Stage *Update GitOps* `403` | Token `github-push` thiếu *Contents: write*, hoặc nhánh `main` có branch protection | Sửa quyền token, hoặc cho phép bypass |
-| Jenkins không tự chạy khi push | Chưa chạy lần đầu nên `pollSCM` chưa được đăng ký | Bấm *Build Now* một lần |
-| Application `Unknown`, lỗi `valueFiles` | Thư mục `values/onprem/` chưa có trên `main` | Merge code lên `main` |
-| Application `OutOfSync` mãi không sync | Chưa bật Progressive Syncs | `kubectl -n argocd get cm argocd-cmd-params-cm -o yaml \| grep progressive` phải là `"true"`, rồi `kubectl -n argocd rollout restart deploy argocd-applicationset-controller` |
-| Pod `ImagePullBackOff` | Thiếu secret `ghcr` trong namespace `fintech`, hoặc tag chưa được push | Mục 10.2, `kubectl describe pod` |
-| Pod ArgoCD `OOMKilled` | `limits` quá thấp | Tăng `limits.memory` của thành phần đó trong `argocd-values.yaml`, rồi `helm upgrade` |
-
-> Muốn bỏ Progressive Syncs (tính năng này của ArgoCD vẫn đang được hoàn thiện): xóa khối `strategy` trong `applicationset.yaml` và thêm `syncPolicy.automated: { prune: true, selfHeal: true }`. Khi đó, mỗi lần nên chỉ đổi tag của 1–2 service để tránh nhiều JVM rollout cùng lúc.
 
 ---
 
@@ -1320,8 +1134,9 @@ git push lên main  →  (≤2 phút) Jenkins test + build + push GHCR + commit 
 - [ ] kube-prometheus-stack, CNPG operator
 - [ ] Tầng dữ liệu: 6 database, Kafka, Redis trả `PONG`
 - [ ] Secret `fintech-platform-secrets` và `ghcr`
-- [ ] Workflow GHCR build xanh, 7 image có trong Packages
-- [ ] `deploy-onprem.sh` chạy xong, 7 pod `Running`
+- [ ] Workflow `ci-cd.yml` (AWS) đã tắt; Docker Desktop ≥ 6 CPU, 8 GB
+- [ ] Jenkins trên Mac: credential `ghcr`, `github-push`; job `fintech-cicd` build xanh, 7 image có trong Packages
+- [ ] ArgoCD cài xong, ApplicationSet `fintech-onprem` sync hết, 7 pod `Running`
 - [ ] File hosts trên Windows, `/actuator/health` trả `UP`
 - [ ] `scripts/e2e-test.sh` pass
 - [ ] Grafana thấy metrics của 7 service
