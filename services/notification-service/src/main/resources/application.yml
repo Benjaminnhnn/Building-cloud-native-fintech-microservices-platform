@@ -16,6 +16,13 @@ spring:
   flyway:
     enabled: true
     baseline-on-migrate: true
+  # Service có spring-boot-starter-data-redis nên Spring Boot bật health check Redis.
+  # Thiếu khối này app kết nối localhost:6379 → /actuator/health DOWN → liveness probe kill pod.
+  # Password lấy từ biến SPRING_DATA_REDIS_PASSWORD (secret fintech-platform-secrets).
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     consumer:
