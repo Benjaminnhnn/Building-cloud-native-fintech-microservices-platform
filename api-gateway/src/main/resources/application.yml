@@ -93,3 +93,15 @@ management:
 logging:
   level:
     org.springframework.cloud.gateway: INFO
+
+# CircuitBreaker của các route dùng tên "downstreamService". TimeLimiter mặc định của
+# Resilience4j chỉ 1s, trong khi các thao tác như đăng ký (bcrypt + DB + Kafka) có thể mất 2-3s
+# → gateway cắt request và trả fallback 503 dù service phía sau vẫn xử lý thành công.
+resilience4j:
+  timelimiter:
+    configs:
+      default:
+        timeout-duration: 10s
+    instances:
+      downstreamService:
+        timeout-duration: 10s
