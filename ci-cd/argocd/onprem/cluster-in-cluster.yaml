@@ -1,0 +1,26 @@
+# Giới hạn ArgoCD chỉ theo dõi namespace "fintech" trên cluster nội bộ (namespaced mode).
+#   kubectl apply -f ci-cd/argocd/onprem/cluster-in-cluster.yaml
+#   kubectl -n argocd rollout restart statefulset argocd-application-controller
+#
+# Mặc định application-controller mở watch và cache MỌI loại resource trên TOÀN cluster
+# (Pod, Secret, ConfigMap, CRD của Calico/Prometheus/CNPG/MetalLB…), khiến kube-apiserver
+# trên control-plane 3 GB phình lên gần 1 GB RAM. 7 Application của lab chỉ tạo resource
+# trong namespace "fintech" và không có resource cấp cluster, nên chỉ cần theo dõi đúng namespace đó.
+#
+# Muốn ArgoCD quản lý thêm namespace khác: thêm vào "namespaces" (phân tách bằng dấu phẩy).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: in-cluster
+  namespace: argocd
+  labels:
+    argocd.argoproj.io/secret-type: cluster
+type: Opaque
+stringData:
+  name: in-cluster
+  server: https://kubernetes.default.svc
+  namespaces: fintech
+  clusterResources: "false"
+  # Dùng ServiceAccount của ArgoCD trong cluster, không cần token riêng
+  config: |
+    {"tlsClientConfig":{"insecure":false}}
