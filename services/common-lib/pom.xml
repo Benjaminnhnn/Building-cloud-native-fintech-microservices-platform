@@ -34,6 +34,13 @@
             <groupId>org.springframework.kafka</groupId>
             <artifactId>spring-kafka</artifactId>
         </dependency>
+        <!-- IAM auth cho Amazon MSK. Chỉ được dùng khi bật qua biến môi trường
+             (SPRING_KAFKA_PROPERTIES_SASL_MECHANISM=AWS_MSK_IAM ...); local/lab không bị ảnh hưởng. -->
+        <dependency>
+            <groupId>software.amazon.msk</groupId>
+            <artifactId>aws-msk-iam-auth</artifactId>
+            <version>${aws-msk-iam-auth.version}</version>
+        </dependency>
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-tracing-bridge-otel</artifactId>

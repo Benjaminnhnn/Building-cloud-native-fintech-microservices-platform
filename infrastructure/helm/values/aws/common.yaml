@@ -1,0 +1,29 @@
+# Values chung cho môi trường AWS (EKS). Ghép sau values/<service>.yaml:
+#   -f values/<service>.yaml -f values/aws/common.yaml -f values/aws/images/<service>.yaml
+#
+# Giá trị <...> lấy từ `terraform output` (infrastructure/terraform), sẽ được điền ở bước dựng EKS.
+
+serviceAccount:
+  create: true
+  annotations:
+    # IRSA: Pod nhận quyền MSK (kafka-cluster:*) từ role này, không cần access key
+    eks.amazonaws.com/role-arn: "<terraform output irsa_role_arns.apps_msk>"
+
+env:
+  AWS_REGION: us-east-1
+
+  # ---- Amazon MSK, IAM auth (TLS 9098) — đã kiểm chứng: producer nhận SASL_SSL/AWS_MSK_IAM
+  KAFKA_BOOTSTRAP_SERVERS: "<terraform output msk_bootstrap_brokers_sasl_iam>"
+  SPRING_KAFKA_SECURITY_PROTOCOL: SASL_SSL
+  SPRING_KAFKA_PROPERTIES_SASL_MECHANISM: AWS_MSK_IAM
+  SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG: "software.amazon.msk.auth.iam.IAMLoginModule required;"
+  SPRING_KAFKA_PROPERTIES_SASL_CLIENT_CALLBACK_HANDLER_CLASS: software.amazon.msk.auth.iam.IAMClientCallbackHandler
+
+  # ---- ElastiCache Redis, TLS + AUTH (password từ Secrets Manager qua External Secrets)
+  REDIS_HOST: "<terraform output redis_primary_endpoint>"
+  REDIS_PORT: "6379"
+  SPRING_DATA_REDIS_SSL_ENABLED: "true"
+
+  # ---- Tracing: gửi tới OTel Collector trong namespace observability
+  MANAGEMENT_OTLP_TRACING_ENDPOINT: http://otel-collector.observability.svc.cluster.local:4318/v1/traces
+  MANAGEMENT_TRACING_SAMPLING_PROBABILITY: "0.1"
