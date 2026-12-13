@@ -20,6 +20,8 @@ resource "aws_security_group" "this" {
   }
 }
 
+# Cluster mode TẮT: 1 primary + replica ở AZ khác, tự failover. App dùng cấu hình Redis đơn
+# (spring.data.redis.host = primary endpoint) và chỉ cần bật SSL.
 resource "aws_elasticache_replication_group" "this" {
   replication_group_id       = var.name
   description                = "Redis for ${var.name}"
@@ -27,13 +29,12 @@ resource "aws_elasticache_replication_group" "this" {
   engine_version             = "7.1"
   node_type                  = var.node_type
   port                       = 6379
-  parameter_group_name       = "default.redis7.cluster.on"
+  parameter_group_name       = "default.redis7"
   subnet_group_name          = aws_elasticache_subnet_group.this.name
   security_group_ids         = [aws_security_group.this.id]
-  automatic_failover_enabled = true
-  multi_az_enabled           = true
-  num_node_groups            = 2
-  replicas_per_node_group    = 1
+  num_cache_clusters         = var.num_cache_clusters
+  automatic_failover_enabled = var.num_cache_clusters > 1
+  multi_az_enabled           = var.num_cache_clusters > 1
   at_rest_encryption_enabled = true
   transit_encryption_enabled = true
   auth_token                 = var.auth_token

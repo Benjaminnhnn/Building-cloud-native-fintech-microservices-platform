@@ -111,18 +111,9 @@ Start from [.env.example](.env.example). Do not commit `.env`, Terraform variabl
 
 ### AWS infrastructure
 
-Terraform modules live in `infrastructure/terraform`.
+Terraform for the production environment (us-east-1) lives in `infrastructure/terraform`: remote state in S3, a three-AZ VPC with a NAT gateway per AZ, EKS 1.34 with KMS-encrypted secrets and access entries, ECR, RDS PostgreSQL with a Secrets Manager–managed password, MSK with IAM auth, single-shard Multi-AZ ElastiCache Redis with TLS, Amazon OpenSearch 2.19 with IAM access, and IRSA roles for the load balancer controller, External Secrets, observability, and the services.
 
-```bash
-cd infrastructure/terraform
-cp environments/dev/terraform.tfvars.example environments/dev/terraform.tfvars
-# Supply real secret values through your approved secret-management process.
-terraform init
-terraform plan -var-file=environments/dev/terraform.tfvars
-terraform apply -var-file=environments/dev/terraform.tfvars
-```
-
-Terraform creates a three-AZ VPC, EKS managed node group with IRSA, RDS PostgreSQL, MSK, ElastiCache Redis, and OpenSearch. Bootstrap the logical service databases before deploying workloads, using `scripts/init-db.sql` as the local reference.
+See [docs/deploy-aws.md](docs/deploy-aws.md) for the architecture, cost estimate, step-by-step bootstrap/plan/apply, and current status.
 
 ### Helm
 
@@ -167,6 +158,7 @@ scripts/                    Setup, migration, seed, and smoke-test scripts
 
 - [Implementation plan and delivery status](implementation_plan.md)
 - [Architecture context and references](docs/context-and-references.md)
+- [AWS deployment (production, us-east-1)](docs/deploy-aws.md)
 - [GitHub Actions setup](ci-cd/github-actions/README.md)
 
 ## Known limitations

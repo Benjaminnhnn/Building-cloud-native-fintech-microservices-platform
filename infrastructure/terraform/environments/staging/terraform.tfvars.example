@@ -1,7 +1,14 @@
-environment                = "staging"
-node_desired_size          = 3
-node_min_size              = 2
-node_max_size              = 6
-database_password          = "CHANGE_ME"
-redis_auth_token           = "CHANGE_ME_16_CHARS"
-opensearch_master_password = "CHANGE_ME_Strong_123!"
+aws_region  = "us-east-1"
+environment = "staging"
+
+eks_public_access_cidrs  = ["203.0.113.10/32"]
+eks_admin_principal_arns = ["arn:aws:iam::<account-id>:role/<admin-role>"]
+
+node_instance_types = ["m6i.large"]
+node_desired_size   = 3
+rds_instance_class  = "db.t4g.large"
+redis_node_type     = "cache.t4g.medium"
+
+opensearch_instance_type   = "t3.medium.search"
+opensearch_instance_count  = 2
+opensearch_admin_role_arns = ["arn:aws:iam::<account-id>:role/<admin-role>"]

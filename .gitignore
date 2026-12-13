@@ -52,3 +52,4 @@ build/
 .terraform.tfstate.lock.info
 *.tfvars
 !*.tfvars.example
+backend.hcl

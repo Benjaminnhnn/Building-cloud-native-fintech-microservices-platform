@@ -1,0 +1,6 @@
+# Copy thành backend.hcl rồi: terraform init -backend-config=environments/dev/backend.hcl
+bucket       = "fintech-platform-tfstate-<account-id>"
+key          = "dev/terraform.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true # khóa state bằng chính S3 (Terraform >= 1.10), không cần DynamoDB
