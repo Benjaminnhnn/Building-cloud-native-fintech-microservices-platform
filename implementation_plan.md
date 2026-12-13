@@ -11,7 +11,7 @@ Tài liệu này là bản theo dõi thực thi của kế hoạch v2. Trạng t
 | 3 | Transaction + Payment + Ledger | Hoàn tất baseline | idempotency, payment mock adapter, Saga events, double-entry journal và reconciliation |
 | 4 | Notification + Kafka integration | Hoàn tất baseline | user/payment/transaction consumers; email/SMS/push adapters dạng local/mock |
 | 5 | Gateway + local compose | Hoàn tất | route 6 service, rate limit, circuit breaker, JWT, health checks, DB/Redis/Kafka |
-| 6 | ELK logging | Hoàn tất local | JSON log, Filebeat, Logstash, Elasticsearch/Kibana, per-service index, ILM 30/90 ngày |
+| 6 | Logging + tracing (OpenTelemetry) | Hoàn tất local | JSON log → Docker fluentd driver → OTel Collector → OpenSearch data stream `fintech-logs`; OTLP trace → Collector → Jaeger v2 (storage OpenSearch); ISM 30/90 ngày cho log, 7 ngày cho trace; Dashboards liên kết traceId sang Jaeger |
 | 7 | Prometheus + Grafana + tracing | Hoàn tất baseline | service/exporter scrape, provisioned dashboard, 5 nhóm alert, Micrometer OTLP + Jaeger |
 | 8 | Kubernetes + Helm | Hoàn tất | generic chart, per-service values, probes, resources, HPA, PDB, ingress, ExternalSecret, ServiceMonitor, NetworkPolicy |
 | 9 | Terraform + CI/CD | Hoàn tất về mã cấu hình | VPC/EKS IRSA/RDS/MSK/Redis/OpenSearch; test/build/Trivy/ECR/GitOps; Argo dev auto-sync |
