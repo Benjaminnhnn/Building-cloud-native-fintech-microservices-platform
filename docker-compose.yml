@@ -10,8 +10,18 @@ x-service-environment: &service-environment
   REDIS_PASSWORD: ${REDIS_PASSWORD:-password}
   KAFKA_BOOTSTRAP_SERVERS: kafka:29092
   JWT_SECRET: ${JWT_SECRET:-this-is-a-very-secure-and-long-secret-key-for-jwt-signing-256-bits-minimum}
-  MANAGEMENT_OTLP_TRACING_ENDPOINT: http://jaeger:4318/v1/traces
+  MANAGEMENT_OTLP_TRACING_ENDPOINT: http://otel-collector:4318/v1/traces
   MANAGEMENT_TRACING_SAMPLING_PROBABILITY: ${TRACING_SAMPLING_PROBABILITY:-1.0}
+
+# stdout của 7 service -> Docker fluentd logging driver -> otel-collector:24224 -> OpenSearch.
+# Docker daemon gửi tới cổng 24224 đã publish của collector. fluentd-async để service vẫn chạy
+# khi collector chưa lên; `docker compose logs` vẫn dùng được nhờ dual logging của Docker.
+x-service-logging: &service-logging
+  driver: fluentd
+  options:
+    fluentd-address: localhost:24224
+    fluentd-async: "true"
+    tag: "{{.Name}}"
 
 x-service-healthcheck: &service-healthcheck
   interval: 15s
@@ -26,7 +36,7 @@ networks:
 volumes:
   postgres-data:
   redis-data:
-  elasticsearch-data:
+  opensearch-data:
   prometheus-data:
   grafana-data:
   kafka-data:
@@ -145,6 +155,7 @@ services:
     networks: [fintech-network]
 
   user-service:
+    logging: *service-logging
     build:
       context: .
       dockerfile: services/user-service/Dockerfile
@@ -165,6 +176,7 @@ services:
     networks: [fintech-network]
 
   account-service:
+    logging: *service-logging
     build:
       context: .
       dockerfile: services/account-service/Dockerfile
@@ -178,6 +190,7 @@ services:
     networks: [fintech-network]
 
   transaction-service:
+    logging: *service-logging
     build:
       context: .
       dockerfile: services/transaction-service/Dockerfile
@@ -191,6 +204,7 @@ services:
     networks: [fintech-network]
 
   payment-service:
+    logging: *service-logging
     build:
       context: .
       dockerfile: services/payment-service/Dockerfile
@@ -204,6 +218,7 @@ services:
     networks: [fintech-network]
 
   ledger-service:
+    logging: *service-logging
     build:
       context: .
       dockerfile: services/ledger-service/Dockerfile
@@ -217,6 +232,7 @@ services:
     networks: [fintech-network]
 
   notification-service:
+    logging: *service-logging
     build:
       context: .
       dockerfile: services/notification-service/Dockerfile
@@ -230,6 +246,7 @@ services:
     networks: [fintech-network]
 
   api-gateway:
+    logging: *service-logging
     build:
       context: .
       dockerfile: api-gateway/Dockerfile
@@ -256,68 +273,56 @@ services:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8080/actuator/health || exit 1"]
     networks: [fintech-network]
 
-  elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.0
+  opensearch:
+    image: opensearchproject/opensearch:2.19.7
     environment:
       discovery.type: single-node
-      xpack.security.enabled: "false"
-      ES_JAVA_OPTS: -Xms512m -Xmx512m
+      DISABLE_SECURITY_PLUGIN: "true"      # chỉ cho local; AWS dùng Amazon OpenSearch Service có bảo mật
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
     ports: ["9200:9200"]
     volumes:
-      - elasticsearch-data:/usr/share/elasticsearch/data
+      - opensearch-data:/usr/share/opensearch/data
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health >/dev/null"]
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health?wait_for_status=yellow >/dev/null"]
       interval: 10s
       timeout: 5s
       retries: 30
     networks: [fintech-network]
 
-  logstash:
-    image: docker.elastic.co/logstash/logstash:8.13.0
-    depends_on:
-      elasticsearch:
-        condition: service_healthy
-    ports: ["5044:5044", "9600:9600"]
-    volumes:
-      - ./logging/logstash/pipeline/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
-    networks: [fintech-network]
-
-  elasticsearch-setup:
+  opensearch-setup:
     image: curlimages/curl:8.7.1
     depends_on:
-      elasticsearch:
+      opensearch:
         condition: service_healthy
     entrypoint: ["/bin/sh", "-c"]
     command:
       - >-
-        curl -fsS -X PUT http://elasticsearch:9200/_ilm/policy/fintech-logs
-        -H 'Content-Type: application/json' --data-binary @/config/ilm-policy.json &&
-        curl -fsS -X PUT http://elasticsearch:9200/_index_template/fintech-logs
-        -H 'Content-Type: application/json' --data-binary @/config/index-template.json
+        set -e;
+        H='Content-Type: application/json';
+        curl -fsS -X PUT http://opensearch:9200/_plugins/_ism/policies/fintech-logs -H "$$H" --data-binary @/config/ism-policy.json -o /dev/null -w 'ism fintech-logs %{http_code}\n' || true;
+        curl -fsS -X PUT http://opensearch:9200/_plugins/_ism/policies/jaeger-retention -H "$$H" --data-binary @/config/ism-policy-jaeger.json -o /dev/null -w 'ism jaeger %{http_code}\n' || true;
+        curl -fsS -X PUT http://opensearch:9200/_index_template/fintech-logs -H "$$H" --data-binary @/config/index-template.json -o /dev/null -w 'template %{http_code}\n';
+        until curl -fsS http://opensearch-dashboards:5601/api/status >/dev/null 2>&1; do sleep 5; done;
+        curl -fsS -X POST 'http://opensearch-dashboards:5601/api/saved_objects/index-pattern/fintech-logs?overwrite=true'
+        -H "$$H" -H 'osd-xsrf: true' --data-binary @/config/dashboards-index-pattern.json -o /dev/null -w 'index-pattern %{http_code}\n'
     volumes:
-      - ./logging/elasticsearch:/config:ro
+      - ./observability/opensearch:/config:ro
     restart: "no"
     networks: [fintech-network]
 
-  filebeat:
-    image: docker.elastic.co/beats/filebeat:8.13.0
-    user: root
-    command: ["filebeat", "-e", "--strict.perms=false"]
-    depends_on: [logstash]
-    volumes:
-      - ./logging/filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
-      - /var/lib/docker/containers:/var/lib/docker/containers:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    networks: [fintech-network]
-
-  kibana:
-    image: docker.elastic.co/kibana/kibana:8.13.0
+  opensearch-dashboards:
+    image: opensearchproject/opensearch-dashboards:2.19.7
     depends_on:
-      elasticsearch:
+      opensearch:
         condition: service_healthy
     ports: ["5601:5601"]
     environment:
-      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      OPENSEARCH_HOSTS: '["http://opensearch:9200"]'
+      DISABLE_SECURITY_DASHBOARDS_PLUGIN: "true"
     networks: [fintech-network]
 
   prometheus:
@@ -345,12 +350,31 @@ services:
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     networks: [fintech-network]
 
-  jaeger:
-    image: jaegertracing/all-in-one:1.57
-    environment:
-      COLLECTOR_OTLP_ENABLED: "true"
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    restart: unless-stopped
     ports:
-      - "16686:16686"
-      - "4317:4317"
-      - "4318:4318"
+      - "4317:4317"     # OTLP gRPC (cho service chạy ngoài Docker)
+      - "4318:4318"     # OTLP HTTP
+      - "24224:24224"   # fluentd forward: Docker logging driver gửi log vào đây
+      - "13133:13133"   # health check
+    volumes:
+      - ./observability/otel-collector/config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    networks: [fintech-network]
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    command: ["--config=/etc/jaeger/config.yaml"]
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    restart: unless-stopped
+    ports:
+      - "16686:16686"   # Jaeger UI
+    volumes:
+      - ./observability/jaeger/config.yaml:/etc/jaeger/config.yaml:ro
     networks: [fintech-network]

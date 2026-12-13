@@ -1,0 +1,28 @@
+{
+  "index_patterns": ["fintech-logs*"],
+  "data_stream": {},
+  "priority": 200,
+  "template": {
+    "settings": { "number_of_shards": 1, "number_of_replicas": 0 },
+    "mappings": {
+      "properties": {
+        "@timestamp": { "type": "date" },
+        "observedTimestamp": { "type": "date" },
+        "traceId": { "type": "keyword" },
+        "spanId": { "type": "keyword" },
+        "body": { "type": "text" },
+        "severity": { "properties": { "text": { "type": "keyword" }, "number": { "type": "integer" } } },
+        "resource": { "properties": { "service.name": { "type": "keyword" } } },
+        "attributes": {
+          "properties": {
+            "service": { "type": "keyword" },
+            "logger_name": { "type": "keyword" },
+            "thread_name": { "type": "keyword" },
+            "container_name": { "type": "keyword" },
+            "stack_trace": { "type": "text" }
+          }
+        }
+      }
+    }
+  }
+}

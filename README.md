@@ -14,7 +14,7 @@ Client -> API Gateway :8080
               |-- Ledger Service       :8085
               `-- Notification Service :8086
 
-PostgreSQL | Redis | Kafka | Prometheus/Grafana | ELK | Jaeger
+PostgreSQL | Redis | Kafka | Prometheus/Grafana | OpenTelemetry Collector | OpenSearch | Jaeger
 ```
 
 Read the [architecture context and references](docs/context-and-references.md) for service responsibilities, event ownership, operational boundaries, and source material.
@@ -25,7 +25,7 @@ Read the [architecture context and references](docs/context-and-references.md) f
 - User registration, default account provisioning, account balance operations, transaction idempotency, payment processing, and double-entry ledgering.
 - Kafka events for user, transaction, payment, and notification workflows.
 - OpenAPI endpoints, Protobuf contracts, and generated Java/gRPC stubs.
-- Docker Compose with PostgreSQL, Redis, Kafka, ELK, Prometheus, Grafana, and Jaeger.
+- Docker Compose with PostgreSQL, Redis, Kafka, Prometheus, Grafana, OpenTelemetry Collector, OpenSearch, and Jaeger.
 - Structured JSON logs, distributed tracing, metrics exporters, dashboard provisioning, and alert rules.
 - Generic Helm chart with probes, resource limits, HPA, PDB, ingress, ExternalSecret, ServiceMonitor, and NetworkPolicy templates.
 - Terraform modules for AWS VPC, EKS with IRSA, RDS, MSK, ElastiCache, and OpenSearch.
@@ -68,8 +68,8 @@ If port `6379` is already occupied, set `REDIS_EXTERNAL_PORT=6380` in `.env`. Se
 | Prometheus | http://localhost:9090 |
 | Grafana | http://localhost:3000 |
 | Jaeger | http://localhost:16686 |
-| Kibana | http://localhost:5601 |
-| Elasticsearch | http://localhost:9200 |
+| OpenSearch Dashboards | http://localhost:5601 |
+| OpenSearch | http://localhost:9200 |
 
 The default local Grafana credentials are `admin` / `admin`. Change them in `.env` before sharing an environment.
 
@@ -103,9 +103,11 @@ Start from [.env.example](.env.example). Do not commit `.env`, Terraform variabl
 - Prometheus scrapes the gateway, all services, Kafka exporter, PostgreSQL exporter, and Redis exporter.
 - Grafana provisions a platform overview dashboard automatically.
 - Alert rules cover service availability, HTTP 5xx rate, P99 latency, pod restarts, and Kafka consumer lag.
-- Applications emit JSON logs to stdout; Filebeat forwards them to Logstash and Elasticsearch.
-- Elasticsearch applies an ILM policy: hot for 0-30 days, warm for 30-90 days, then delete.
-- Micrometer tracing exports OTLP traces to Jaeger. Local sampling defaults to 100% and is configurable with `TRACING_SAMPLING_PROBABILITY`.
+- One OpenTelemetry Collector pipeline for logs and traces; one OpenSearch for storage. See [docs/observability.md](docs/observability.md).
+- Applications emit JSON logs to stdout. The Docker `fluentd` logging driver forwards them to the collector, which parses them and writes the `fintech-logs` data stream in OpenSearch.
+- Micrometer tracing exports OTLP traces to the collector, which forwards them to Jaeger v2. Jaeger stores traces in OpenSearch. Local sampling defaults to 100% and is configurable with `TRACING_SAMPLING_PROBABILITY`.
+- Every log line carries `traceId`; in OpenSearch Dashboards the field links straight to the trace in Jaeger.
+- OpenSearch ISM: logs roll over daily, become read-only after 30 days and are deleted after 90 days; traces are deleted after 7 days.
 
 ## Deployment
 
@@ -158,7 +160,7 @@ proto/                      Protobuf API contracts
 infrastructure/helm/        Generic Helm chart and service-specific values
 infrastructure/terraform/   AWS modules and environment examples
 monitoring/                 Prometheus configuration and Grafana provisioning
-logging/                    Filebeat, Logstash, and Elasticsearch lifecycle assets
+observability/              OpenTelemetry Collector, Jaeger v2, and OpenSearch ISM/template assets
 ci-cd/                      Argo CD definitions and CI/CD documentation
 scripts/                    Setup, migration, seed, and smoke-test scripts
 ```
@@ -167,6 +169,7 @@ scripts/                    Setup, migration, seed, and smoke-test scripts
 
 - [Implementation plan and delivery status](implementation_plan.md)
 - [Architecture context and references](docs/context-and-references.md)
+- [Observability: OpenTelemetry, OpenSearch, Jaeger](docs/observability.md)
 - [GitHub Actions setup](ci-cd/github-actions/README.md)
 
 ## Known limitations

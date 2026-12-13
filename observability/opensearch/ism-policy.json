@@ -1,0 +1,24 @@
+{
+  "policy": {
+    "description": "fintech logs: rollover mỗi ngày, chỉ đọc sau 30 ngày, xóa sau 90 ngày",
+    "default_state": "hot",
+    "states": [
+      {
+        "name": "hot",
+        "actions": [{ "rollover": { "min_index_age": "1d", "min_primary_shard_size": "10gb" } }],
+        "transitions": [{ "state_name": "warm", "conditions": { "min_index_age": "30d" } }]
+      },
+      {
+        "name": "warm",
+        "actions": [{ "read_only": {} }],
+        "transitions": [{ "state_name": "delete", "conditions": { "min_index_age": "90d" } }]
+      },
+      {
+        "name": "delete",
+        "actions": [{ "delete": {} }],
+        "transitions": []
+      }
+    ],
+    "ism_template": [{ "index_patterns": ["fintech-logs*"], "priority": 100 }]
+  }
+}

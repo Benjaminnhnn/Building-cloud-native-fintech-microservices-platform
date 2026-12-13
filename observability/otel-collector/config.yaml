@@ -1,0 +1,79 @@
+# OpenTelemetry Collector cho docker-compose.
+#
+#   traces: 7 service --OTLP--> collector --OTLP--> Jaeger (lưu vào OpenSearch)
+#   logs:   stdout của container --Docker fluentd driver--> collector --> OpenSearch
+#
+# Log của service là JSON (LogstashEncoder) có sẵn service, level, traceId, spanId.
+# Collector tách JSON đó ra attribute và gắn trace_id/span_id để OpenSearch Dashboards
+# và Jaeger liên kết được log với trace.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+  fluent_forward:
+    endpoint: 0.0.0.0:24224
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 400
+    spike_limit_mib: 100
+  batch:
+    send_batch_size: 1024
+    timeout: 2s
+  transform/logs:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions:
+          - IsString(body) and IsMatch(body, "^\\s*\\{")
+        statements:
+          - merge_maps(attributes, ParseJSON(body), "upsert")
+          - set(body, attributes["message"]) where attributes["message"] != nil
+          - delete_key(attributes, "message")
+          - set(severity_text, attributes["level"]) where attributes["level"] != nil
+          - set(trace_id.string, attributes["traceId"]) where attributes["traceId"] != nil
+          - set(span_id.string, attributes["spanId"]) where attributes["spanId"] != nil
+          - set(resource.attributes["service.name"], attributes["service"]) where attributes["service"] != nil
+          # Đã có ở cấp trên của document (traceId, spanId, severity.text) nên bỏ bản sao trong attributes
+          - delete_matching_keys(attributes, "^(traceId|spanId|level|level_value|@timestamp|@version)$")
+      - context: log
+        statements:
+          # Log không phải JSON (Kafka, Postgres...): lấy tên container làm service
+          - set(resource.attributes["service.name"], attributes["container_name"]) where resource.attributes["service.name"] == nil and attributes["container_name"] != nil
+          - replace_pattern(resource.attributes["service.name"], "^/", "")
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+  opensearch/logs:
+    http:
+      endpoint: http://opensearch:9200
+    logs_index: fintech-logs
+  debug:
+    verbosity: basic
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/jaeger]
+    logs:
+      receivers: [fluent_forward, otlp]
+      processors: [memory_limiter, transform/logs, batch]
+      exporters: [opensearch/logs]
+  telemetry:
+    metrics:
+      level: normal

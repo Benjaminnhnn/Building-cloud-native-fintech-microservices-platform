@@ -22,7 +22,7 @@ API Gateway -- JWT validation, request IDs, rate limiting, circuit breaking
       `--> Notification Service --- PostgreSQL
 
 All application services <--> Kafka event bus
-All application services ----> OTLP / Jaeger, Prometheus, JSON logs / ELK
+All application services ----> OTLP + JSON logs / OpenTelemetry Collector -> OpenSearch + Jaeger, Prometheus
 ```
 
 ## Service responsibilities
@@ -69,7 +69,7 @@ The ledger consumer uses the transaction reference ID as an idempotency boundary
 - [Helm chart](../infrastructure/helm/fintech-service/Chart.yaml)
 - [Terraform root module](../infrastructure/terraform/main.tf)
 - [Prometheus alerts](../monitoring/prometheus/alerts.yml)
-- [ELK lifecycle policy](../logging/elasticsearch/ilm-policy.json)
+- [OpenSearch log lifecycle policy (ISM)](../observability/opensearch/ism-policy.json)
 - [CI/CD workflow](../.github/workflows/ci-cd.yml)
 
 ## External references
