@@ -1,15 +1,49 @@
-// CI cho lab on-prem: test → build image linux/amd64 → push GHCR → cập nhật tag trong Git.
-// ArgoCD trong cluster theo dõi infrastructure/helm/values/onprem/images/ và tự deploy (xem ci-cd/argocd/onprem/).
+// CI: test → build image linux/amd64 → quét Trivy → push registry → cập nhật tag trong Git → ArgoCD deploy.
+//
+// Registry chọn bằng tham số REGISTRY_TARGET:
+//   ecr  : push lên Amazon ECR, ghi tag vào infrastructure/helm/values/<service>.yaml (values cho EKS).
+//   ghcr : push lên GHCR, ghi tag vào infrastructure/helm/values/onprem/images/<service>.yaml (lab on-prem).
+//   auto : lấy từ biến môi trường DEFAULT_REGISTRY_TARGET của controller; không có thì dùng ecr.
+// Build do pollSCM kích hoạt luôn dùng "auto", nên lab đặt DEFAULT_REGISTRY_TARGET=ghcr trong docker-compose.yml.
 //
 // Credentials cần tạo trong Jenkins (Manage Jenkins → Credentials), kiểu "Username with password":
-//   ghcr         : GitHub user + PAT classic scope write:packages        (push image)
-//   github-push  : GitHub user + PAT có quyền ghi nội dung repo          (commit tag GitOps)
+//   aws-ecr      : Access key ID + secret access key của IAM user chỉ có quyền push ECR   (khi dùng ecr)
+//   ghcr         : GitHub user + PAT classic scope write:packages                         (khi dùng ghcr)
+//   github-push  : GitHub user + PAT có quyền ghi nội dung repo                           (commit tag GitOps)
+//
+// Biến môi trường tùy chọn trên controller: AWS_REGION (mặc định ap-southeast-1), ECR_REPO_PREFIX
+// (khi repository ECR có tiền tố, ví dụ "fintech" → <registry>/fintech/user-service).
 
 def ALL_SERVICES = ['user-service', 'account-service', 'ledger-service', 'payment-service',
                     'transaction-service', 'notification-service', 'api-gateway']
 
 // Thay đổi ở các đường dẫn này ảnh hưởng mọi service (Maven parent, thư viện dùng chung, proto).
 def SHARED_PATHS = ['pom.xml', 'mvnw', '.mvn/', 'services/common-lib/', 'services/proto-contracts/', 'proto/']
+
+// Build và quét hết các service trước, rồi mới push. Một image không đạt thì không image nào được push,
+// nên Git không bao giờ trỏ tới một bộ image chỉ push được một nửa.
+// Trivy chạy trong daemon dind, đọc image qua docker.sock của dind; DB lỗ hổng được cache ở volume trivy-cache.
+def BUILD_SCAN_PUSH = '''
+    set -eu
+    for svc in $SERVICES; do
+      if [ "$svc" = "api-gateway" ]; then df=api-gateway/Dockerfile; else df="services/$svc/Dockerfile"; fi
+      img="$REGISTRY/$svc:$IMAGE_TAG"
+      echo "==> build $img"
+      # VM trong cluster là x86_64. Stage Maven chạy native ARM nhờ --platform=$BUILDPLATFORM trong Dockerfile.
+      docker buildx build --platform linux/amd64 -f "$df" -t "$img" --load .
+      echo "==> scan $img (chặn khi có lỗ hổng $TRIVY_SEVERITY đã có bản vá)"
+      docker run --rm \\
+        -v /var/run/docker.sock:/var/run/docker.sock \\
+        -v trivy-cache:/root/.cache/ \\
+        "$TRIVY_IMAGE" image --exit-code 1 --severity "$TRIVY_SEVERITY" --ignore-unfixed --no-progress "$img"
+    done
+    for svc in $SERVICES; do
+      img="$REGISTRY/$svc:$IMAGE_TAG"
+      echo "==> push $img"
+      docker push "$img"
+      docker image rm "$img" >/dev/null
+    done
+'''
 
 @NonCPS
 String servicePath(String svc) {
@@ -52,20 +86,32 @@ pipeline {
     triggers { pollSCM('H/2 * * * *') }
 
     parameters {
+        choice(name: 'REGISTRY_TARGET', choices: ['auto', 'ecr', 'ghcr'],
+               description: 'auto = theo DEFAULT_REGISTRY_TARGET của controller (không có thì ecr)')
         booleanParam(name: 'BUILD_ALL', defaultValue: false, description: 'Build lại cả 7 service (lần chạy đầu tiên tự bật)')
         booleanParam(name: 'SKIP_TESTS', defaultValue: false, description: 'Bỏ qua mvn verify (chỉ dùng khi cần gấp)')
     }
 
     environment {
-        REGISTRY     = 'ghcr.io/benjaminnhnn'          // GHCR yêu cầu owner viết thường
-        GITOPS_DIR   = 'infrastructure/helm/values/onprem/images'
-        TARGET_BRANCH = 'main'
+        TARGET_BRANCH  = 'main'
+        TRIVY_IMAGE    = 'aquasec/trivy:0.77.0'
+        TRIVY_SEVERITY = 'CRITICAL,HIGH'
+        AWS_CLI_IMAGE  = 'amazon/aws-cli:2.44.9'
     }
 
     stages {
         stage('Detect changes') {
             steps {
                 script {
+                    String target = params.REGISTRY_TARGET ?: 'auto'
+                    if (target == 'auto') {
+                        target = env.DEFAULT_REGISTRY_TARGET ?: 'ecr'
+                    }
+                    if (!(target in ['ecr', 'ghcr'])) {
+                        error "Registry không hợp lệ: '${target}'. Chỉ nhận ecr hoặc ghcr."
+                    }
+                    env.REGISTRY_TARGET_RESOLVED = target
+
                     env.IMAGE_TAG = sh(script: 'git rev-parse --short=12 HEAD', returnStdout: true).trim()
                     def base = env.GIT_PREVIOUS_SUCCESSFUL_COMMIT
                     List<String> services
@@ -74,11 +120,11 @@ pipeline {
                     } else {
                         def out = sh(script: "git diff --name-only ${base} HEAD", returnStdout: true).trim()
                         List<String> changed = out ? out.split('\n') as List<String> : []
-                        // Commit GitOps của Jenkins chỉ sửa GITOPS_DIR nên không khớp service nào → không bị lặp build.
+                        // Commit GitOps của Jenkins chỉ sửa file values nên không khớp service nào → không bị lặp build.
                         services = selectServices(changed, ALL_SERVICES, SHARED_PATHS)
                     }
                     env.SERVICES = services.join(' ')
-                    echo "Tag: ${env.IMAGE_TAG} | Service cần build: ${env.SERVICES ?: '(không có)'}"
+                    echo "Registry: ${target} | Tag: ${env.IMAGE_TAG} | Service cần build: ${env.SERVICES ?: '(không có)'}"
                 }
             }
         }
@@ -91,23 +137,63 @@ pipeline {
             }
         }
 
-        stage('Build & push images') {
+        stage('Resolve registry') {
             when { expression { env.SERVICES?.trim() } }
             steps {
-                withCredentials([usernamePassword(credentialsId: 'ghcr', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_TOKEN')]) {
-                    sh '''
-                        set -eu
-                        echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
-                        for svc in $SERVICES; do
-                          if [ "$svc" = "api-gateway" ]; then df=api-gateway/Dockerfile; else df="services/$svc/Dockerfile"; fi
-                          echo "==> $svc ($REGISTRY/$svc:$IMAGE_TAG)"
-                          # VM trong cluster là x86_64. Stage Maven chạy native ARM nhờ --platform=$BUILDPLATFORM trong Dockerfile.
-                          docker buildx build --platform linux/amd64 -f "$df" \
-                            -t "$REGISTRY/$svc:$IMAGE_TAG" -t "$REGISTRY/$svc:latest" \
-                            --push .
-                        done
-                        docker logout ghcr.io
-                    '''
+                script {
+                    if (env.REGISTRY_TARGET_RESOLVED == 'ghcr') {
+                        env.REGISTRY_HOST = 'ghcr.io'
+                        env.REGISTRY = 'ghcr.io/benjaminnhnn'          // GHCR yêu cầu owner viết thường
+                    } else {
+                        env.AWS_REGION = env.AWS_REGION ?: 'ap-southeast-1'
+                        String account
+                        withCredentials([usernamePassword(credentialsId: 'aws-ecr',
+                                usernameVariable: 'AWS_ACCESS_KEY_ID', passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+                            // AWS CLI chạy dạng container trong dind, nên image Jenkins không cần cài thêm gì.
+                            account = sh(returnStdout: true, script: '''
+                                docker run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_REGION \\
+                                  "$AWS_CLI_IMAGE" sts get-caller-identity --query Account --output text
+                            ''').trim()
+                        }
+                        if (!(account ==~ /\d{12}/)) {
+                            error "Không lấy được AWS account ID (nhận được: '${account}')"
+                        }
+                        String prefix = env.ECR_REPO_PREFIX ? "/${env.ECR_REPO_PREFIX}" : ''
+                        env.REGISTRY_HOST = "${account}.dkr.ecr.${env.AWS_REGION}.amazonaws.com"
+                        env.REGISTRY = "${env.REGISTRY_HOST}${prefix}"
+                    }
+                    echo "Push tới: ${env.REGISTRY}"
+                }
+            }
+        }
+
+        stage('Build, scan & push') {
+            when { expression { env.SERVICES?.trim() } }
+            steps {
+                script {
+                    try {
+                        if (env.REGISTRY_TARGET_RESOLVED == 'ghcr') {
+                            withCredentials([usernamePassword(credentialsId: 'ghcr',
+                                    usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_TOKEN')]) {
+                                sh 'echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
+                                sh BUILD_SCAN_PUSH
+                            }
+                        } else {
+                            withCredentials([usernamePassword(credentialsId: 'aws-ecr',
+                                    usernameVariable: 'AWS_ACCESS_KEY_ID', passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+                                // Token ECR chỉ sống 12 giờ, lấy mới ở mỗi build.
+                                sh '''
+                                    docker run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_REGION \\
+                                      "$AWS_CLI_IMAGE" ecr get-login-password \\
+                                      | docker login --username AWS --password-stdin "$REGISTRY_HOST"
+                                '''
+                                sh BUILD_SCAN_PUSH
+                            }
+                        }
+                    } finally {
+                        // Không để lại credential registry trong ~/.docker/config.json, kể cả khi build lỗi.
+                        sh 'docker logout "$REGISTRY_HOST" >/dev/null 2>&1 || true'
+                    }
                 }
             }
         }
@@ -127,16 +213,24 @@ pipeline {
                         git checkout -B jenkins-gitops "origin/$TARGET_BRANCH"
 
                         for svc in $SERVICES; do
-                          printf '# File này do Jenkins cập nhật tự động (stage "Update GitOps"). ArgoCD đọc tag ở đây để deploy.\\n# Không sửa tay trừ khi muốn rollback về một tag cụ thể.\\nimage:\\n  repository: %s/%s\\n  tag: "%s"\\n' \
-                            "$REGISTRY" "$svc" "$IMAGE_TAG" > "$GITOPS_DIR/$svc.yaml"
-                          git add "$GITOPS_DIR/$svc.yaml"
+                          if [ "$REGISTRY_TARGET_RESOLVED" = "ghcr" ]; then
+                            f="infrastructure/helm/values/onprem/images/$svc.yaml"
+                            printf '# File này do Jenkins cập nhật tự động (stage "Update GitOps"). ArgoCD đọc tag ở đây để deploy.\\n# Không sửa tay trừ khi muốn rollback về một tag cụ thể.\\nimage:\\n  repository: %s/%s\\n  tag: "%s"\\n' \\
+                              "$REGISTRY" "$svc" "$IMAGE_TAG" > "$f"
+                          else
+                            # Values cho EKS: chỉ thay image.repository và image.tag, giữ nguyên phần còn lại.
+                            f="infrastructure/helm/values/$svc.yaml"
+                            sed -i -e "s|^  repository:.*|  repository: $REGISTRY/$svc|" \\
+                                   -e "s|^  tag:.*|  tag: \\"$IMAGE_TAG\\"|" "$f"
+                          fi
+                          git add "$f"
                         done
 
                         if git diff --cached --quiet; then
                           echo "Tag không đổi, không cần commit."
                           exit 0
                         fi
-                        git commit -m "chore(gitops): deploy $IMAGE_TAG ($SERVICES) [skip ci]"
+                        git commit -m "chore(gitops): deploy $IMAGE_TAG to $REGISTRY_TARGET_RESOLVED ($SERVICES) [skip ci]"
 
                         # Nếu main vừa có commit mới thì rebase rồi thử lại.
                         for i in 1 2 3; do
@@ -154,7 +248,7 @@ pipeline {
 
     post {
         success {
-            echo "Xong. ArgoCD sẽ deploy tag ${env.IMAGE_TAG} trong vài phút: kubectl get applications -n argocd"
+            echo "Xong. ArgoCD sẽ deploy tag ${env.IMAGE_TAG} (${env.REGISTRY_TARGET_RESOLVED}) trong vài phút: kubectl get applications -n argocd"
         }
         always {
             cleanWs(deleteDirs: true, notFailBuild: true)

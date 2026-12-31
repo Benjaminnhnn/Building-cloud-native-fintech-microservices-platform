@@ -34,6 +34,10 @@ services:
       # Container do Testcontainers tạo nằm trong dind, truy cập qua hostname "docker"
       TESTCONTAINERS_HOST_OVERRIDE: docker
       JAVA_OPTS: "-Xmx1g -Duser.timezone=Asia/Ho_Chi_Minh"
+      # Registry cho build tự động (REGISTRY_TARGET=auto). Lab on-prem kéo image từ GHCR.
+      # Đổi thành "ecr" (và tạo credential aws-ecr) để push lên Amazon ECR cho EKS.
+      DEFAULT_REGISTRY_TARGET: ghcr
+      AWS_REGION: ap-southeast-1
     ports:
       # Chỉ mở trên localhost của Mac. Cổng 8080 để dành cho api-gateway khi chạy docker-compose của app.
       - "127.0.0.1:8090:8080"

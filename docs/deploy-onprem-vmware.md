@@ -734,7 +734,7 @@ Laptop Windows không đủ RAM để vừa chạy cluster vừa build Maven 7 s
 ┌──────────────────────────┐   poll 2 phút   ┌────────────┐   pull Git 3 phút  ┌───────────────────────┐
 │ Jenkins + dind (Docker)  │◄──────────────── │ repo main  │ ─────────────────► │ ArgoCD (ns argocd)    │
 │ 1. mvn verify            │                  │            │                    │  RollingSync: lần lượt │
-│ 2. buildx linux/amd64    │── push image ──► │ GHCR       │ ◄── containerd ─── │  từng service          │
+│ 2. build + quét Trivy    │── push image ──► │ GHCR       │ ◄── containerd ─── │  từng service          │
 │ 3. commit tag GitOps     │── git push ────► │ values/... │      pull image    │ 7 service (ns fintech)│
 └──────────────────────────┘                  └────────────┘                    └───────────────────────┘
 ```
@@ -751,7 +751,7 @@ Laptop Windows không đủ RAM để vừa chạy cluster vừa build Maven 7 s
 | File | Vai trò |
 |---|---|
 | [`ci-cd/jenkins/docker-compose.yml`](../ci-cd/jenkins/docker-compose.yml), [`Dockerfile`](../ci-cd/jenkins/Dockerfile), [`plugins.txt`](../ci-cd/jenkins/plugins.txt) | Chạy Jenkins trên Mac |
-| [`ci-cd/jenkins/Jenkinsfile`](../ci-cd/jenkins/Jenkinsfile) | Pipeline: phát hiện service thay đổi → test → build và push → cập nhật tag |
+| [`ci-cd/jenkins/Jenkinsfile`](../ci-cd/jenkins/Jenkinsfile) | Pipeline: phát hiện service thay đổi → test → build → quét Trivy → push (GHCR hoặc ECR) → cập nhật tag |
 | [`infrastructure/helm/values/onprem/`](../infrastructure/helm/values/onprem/) | Values on-prem (`common.yaml`, `api-gateway.yaml`) và `images/<service>.yaml` do Jenkins ghi tag |
 | [`ci-cd/argocd/onprem/argocd-values.yaml`](../ci-cd/argocd/onprem/argocd-values.yaml) | Cài ArgoCD bản tối giản |
 | [`ci-cd/argocd/onprem/applicationset.yaml`](../ci-cd/argocd/onprem/applicationset.yaml) | Sinh 7 Application, deploy lần lượt từng cái |
@@ -815,13 +815,45 @@ docker compose exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
 5. Bấm **Build Now** một lần để Jenkins đọc `parameters` và `triggers` từ Jenkinsfile. Lần đầu tiên tự build cả 7 service (khoảng 20–40 phút, các lần sau nhanh hơn nhờ cache Maven). Từ lần sau có thể dùng **Build with Parameters → BUILD_ALL**.
 
 Kết quả:
-- Image nằm trong *GitHub profile → Packages*, mỗi service có tag `<commit-sha>` và `latest`. **Giữ package ở chế độ private.**
-- Trên `main` có commit `chore(gitops): deploy <sha> (...) [skip ci]` sửa các file `values/onprem/images/*.yaml`.
+- Image nằm trong *GitHub profile → Packages*, mỗi service có tag `<commit-sha>`. Pipeline không push tag `latest`, vì tag dùng để deploy phải bất biến. **Giữ package ở chế độ private.**
+- Trên `main` có commit `chore(gitops): deploy <sha> to ghcr (...) [skip ci]` sửa các file `values/onprem/images/*.yaml`.
 
 **Pipeline tự chọn service cần build** theo các file thay đổi kể từ lần build thành công trước:
 - Sửa `services/user-service/...` thì chỉ build `user-service`.
 - Sửa `pom.xml` gốc, `services/common-lib`, `services/proto-contracts`, `proto/` thì build cả 7.
 - Commit GitOps của Jenkins không khớp service nào nên không bị lặp build.
+
+**Quét image bằng Trivy.** Mỗi image được build vào daemon dind rồi quét bằng Trivy trước khi push. Có lỗ hổng `CRITICAL` hoặc `HIGH` **đã có bản vá** thì build dừng và **không image nào được push**, vì pipeline chỉ push sau khi tất cả image đều đạt. Lỗ hổng chưa có bản vá chỉ được in ra, không chặn build. DB lỗ hổng được cache ở volume `trivy-cache` trong dind, nên chỉ lần đầu phải tải.
+
+**Chọn registry: GHCR (lab) hoặc Amazon ECR (EKS).** Tham số `REGISTRY_TARGET` có 3 giá trị:
+
+| Giá trị | Push tới | Ghi tag vào |
+|---|---|---|
+| `ghcr` | `ghcr.io/<owner>` | `values/onprem/images/<service>.yaml` (lab đọc file này) |
+| `ecr` | `<account>.dkr.ecr.<region>.amazonaws.com` | `values/<service>.yaml` (values cho EKS) |
+| `auto` (mặc định) | Theo biến `DEFAULT_REGISTRY_TARGET` của controller, không có thì `ecr` | |
+
+Build do pollSCM kích hoạt luôn dùng `auto`. `docker-compose.yml` của Jenkins đặt `DEFAULT_REGISTRY_TARGET: ghcr`, nên lab vẫn chạy như cũ. Push lên ECR không ảnh hưởng lab: file `values/onprem/images/*.yaml` ghi đè image của values gốc, nên manifest on-prem không đổi.
+
+Để push lên ECR:
+1. Tạo ECR repository cho 7 service, cùng tên với `image.repository` trong `values/<service>.yaml`. Nếu repository có tiền tố, ví dụ `fintech/user-service`, đặt biến `ECR_REPO_PREFIX: fintech` trong `docker-compose.yml`.
+2. Tạo IAM user riêng cho Jenkins, chỉ có quyền push vào các repository đó:
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       { "Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*" },
+       { "Effect": "Allow",
+         "Action": ["ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
+                    "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage"],
+         "Resource": "arn:aws:ecr:ap-southeast-1:<account-id>:repository/*" }
+     ]
+   }
+   ```
+3. Tạo credential ID `aws-ecr`, kiểu **Username with password**: username là access key ID, password là secret access key.
+4. Chạy **Build with Parameters → REGISTRY_TARGET = ecr**. Muốn mọi build tự động đều lên ECR thì đổi `DEFAULT_REGISTRY_TARGET: ecr` rồi chạy lại `docker compose up -d` để Jenkins nhận biến mới.
+
+AWS CLI và Trivy đều chạy dạng container trong dind, nên không phải build lại image Jenkins. Token ECR chỉ sống 12 giờ, nên pipeline lấy token mới ở mỗi build và `docker logout` khi xong, kể cả khi build lỗi.
 
 ### 10.5 (Dự phòng) Build tay trên Mac
 
