@@ -421,6 +421,70 @@ scp devops@192.168.10.10:~/.kube/config $HOME\.kube\config
 kubectl get nodes
 ```
 
+### 7.7 Dành RAM cho hệ thống (kubelet reserved và eviction)
+
+Mặc định kubelet không giữ lại RAM nào cho hệ điều hành, kubelet và containerd, và chỉ evict Pod khi RAM trống dưới **100Mi**. Trên node nhỏ, mức đó đã quá muộn: máy không có swap nên rơi vào *page-cache thrashing* (đọc lại file từ đĩa liên tục), kéo theo etcd và kube-apiserver timeout (xem mục 14).
+
+Mỗi node có hai con số (`kubectl describe node <node>`):
+```
+Allocatable = Capacity − systemReserved − kubeReserved − evictionHard
+```
+Scheduler chỉ xếp Pod trong phần **Allocatable**.
+
+| Tham số | Dành cho | Giá trị cho lab |
+|---|---|---|
+| `systemReserved` | Hệ điều hành: systemd, sshd, journald | 300Mi, 200m CPU |
+| `kubeReserved` | kubelet, containerd | 400Mi, 200m CPU |
+| `evictionHard.memory.available` | RAM trống tối thiểu. Thấp hơn mức này, kubelet **chủ động evict Pod** (BestEffort trước, rồi Burstable vượt `requests`) | 300Mi |
+
+> `kube-apiserver` và `etcd` là static Pod nên **không** nằm trong `kubeReserved`. Chúng được bảo vệ nhờ đủ RAM (cp 4 GB) và nhờ các Pod khác bị evict trước. Static Pod của control-plane có độ ưu tiên `system-node-critical` nên bị evict sau cùng.
+
+Cấu hình kubelet của kubeadm được lưu trong ConfigMap `kubelet-config`. Sửa ConfigMap rồi để từng node tải về, như vậy thiết lập **không bị mất khi `kubeadm upgrade`**.
+
+**Trên `k8s-cp-01`**, sửa ConfigMap dùng chung:
+```bash
+kubectl get cm kubelet-config -n kube-system -o jsonpath='{.data.kubelet}' > /tmp/kubelet.yaml
+cp /tmp/kubelet.yaml ~/kubelet-config.bak.yaml
+
+# Nếu lệnh này in ra dòng nào, hãy sửa trực tiếp khóa đó trong /tmp/kubelet.yaml thay vì thêm mới
+grep -n -E '^(systemReserved|kubeReserved|evictionHard):' /tmp/kubelet.yaml
+
+cat >> /tmp/kubelet.yaml <<'EOF'
+systemReserved:
+  memory: 300Mi
+  cpu: 200m
+kubeReserved:
+  memory: 400Mi
+  cpu: 200m
+evictionHard:
+  memory.available: 300Mi
+  nodefs.available: "10%"
+  imagefs.available: "15%"
+EOF
+
+kubectl create cm kubelet-config -n kube-system --from-file=kubelet=/tmp/kubelet.yaml \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+**Trên từng node** (`k8s-cp-01` trước, rồi `k8s-worker-01`), tải cấu hình về và khởi động lại kubelet:
+```bash
+sudo kubeadm upgrade node phase kubelet-config      # ghi đè /var/lib/kubelet/config.yaml từ ConfigMap
+grep -A2 -E '^(systemReserved|kubeReserved):' /var/lib/kubelet/config.yaml
+sudo systemctl restart kubelet && systemctl is-active kubelet
+```
+
+**Kiểm tra:**
+```bash
+kubectl get nodes                                                     # 2 node Ready
+kubectl describe node k8s-cp-01     | grep -A6 -E '^(Capacity|Allocatable)'
+kubectl describe node k8s-worker-01 | grep -A6 -E '^(Capacity|Allocatable)'
+# memory Allocatable ≈ Capacity − 1000Mi (300 + 400 + 300)
+```
+
+- Restart kubelet **không** restart các Pod đang chạy.
+- Mỗi node mất khoảng 1 GB có thể cấp cho Pod. Worker 8 GB còn khoảng 7 GB Allocatable, vẫn đủ cho ngân sách ở mục 1.3. Nếu tổng `requests` vượt Allocatable mới, chỉ Pod **tạo mới** bị `Pending`.
+- Nếu kubelet không lên (`systemctl is-active` báo `failed`): xem `journalctl -u kubelet -n 30`, sửa `/tmp/kubelet.yaml`, rồi chạy lại cả hai khối lệnh. Muốn quay lại cấu hình cũ, dùng `~/kubelet-config.bak.yaml` ở bước `kubectl create cm`.
+
 ---
 
 ## 8. Cài các add-on nền tảng
@@ -1083,7 +1147,7 @@ Ngoài ra, nên chụp snapshot VMware định kỳ, khi các VM đang **tắt**
 | Không có EXTERNAL-IP (`<pending>`) | Chưa áp dụng IPAddressPool của MetalLB | `kubectl get ipaddresspool -n metallb-system` |
 | `ServiceMonitor` lỗi khi `helm install` | Chưa cài kube-prometheus-stack | Làm lại mục 8.5 trước |
 | Cluster chập chờn, etcd timeout | Windows đang swap RAM của VM | Bật "Fit all VM memory into reserved host RAM", đóng bớt ứng dụng trên Windows |
-| `kubectl` báo `TLS handshake timeout`, `kube-controller-manager`/`kube-scheduler` CrashLoopBackOff | Control-plane thiếu RAM: `uptime` load rất cao, `vmstat` cột `bi` đọc đĩa liên tục (page-cache thrashing, không có swap), `kube-apiserver` RSS gần 1 GB | Tăng cp lên **4 GB** (mục 5.1), cài ArgoCD ở namespaced mode (mục 11.2), tắt FRR của MetalLB (mục 8.3). Kiểm tra bằng `free -h`, `uptime`, `vmstat 2 5`, `ps -eo rss,comm --sort=-rss \| head` |
+| `kubectl` báo `TLS handshake timeout`, `kube-controller-manager`/`kube-scheduler` CrashLoopBackOff | Control-plane thiếu RAM: `uptime` load rất cao, `vmstat` cột `bi` đọc đĩa liên tục (page-cache thrashing, không có swap), `kube-apiserver` RSS gần 1 GB | Tăng cp lên **4 GB** (mục 5.1), dành RAM cho hệ thống (mục 7.7), cài ArgoCD ở namespaced mode (mục 11.2), tắt FRR của MetalLB (mục 8.3). Kiểm tra bằng `free -h`, `uptime`, `vmstat 2 5`, `ps -eo rss,comm --sort=-rss \| head` |
 | VMware báo *Not enough physical memory … decrease to N MB* | Tổng RAM của các VM vượt phần dành sẵn cho VM (mục 4.2) | Đặt đúng 4096 MB + 8192 MB, đóng bớt ứng dụng trên Windows |
 | Sau khi resume VM, pod lỗi kết nối | Giờ hệ thống bị lệch | `timedatectl`, `sudo systemctl restart systemd-timesyncd` |
 
@@ -1115,7 +1179,7 @@ Các bước dưới đây được sắp xếp theo mức độ ưu tiên. Mộ
 | 9 | **Storage phân tán** | Longhorn hoặc Rook-Ceph thay local-path, để pod di chuyển giữa node mà không mất dữ liệu |
 | 10 | **Backup và DR** | Velero cho tài nguyên K8s, CNPG backup ra MinIO/S3 kèm WAL archiving (PITR) |
 | 11 | **Bảo mật** | Pod Security Admission (`restricted`), NetworkPolicy deny-by-default, Kyverno, quét image bằng Trivy trong CI |
-| 12 | **Bảo vệ node** | Control-plane có taint, không chạy app. Kubelet đặt `systemReserved`, `kubeReserved` và `evictionHard: memory.available` (ví dụ 300–500 Mi thay vì mặc định 100 Mi), để node evict Pod sớm thay vì rơi vào thrashing |
+| 12 | **Bảo vệ node** | Lab đã dành RAM cho hệ thống (mục 7.7). Production thêm: control-plane có taint, không chạy app; tăng `evictionHard` và `kubeReserved` theo kích thước node; cảnh báo khi RAM node vượt khoảng 85% |
 
 **Về swap trên production:** tắt swap đổi lại việc node bị OOM hoặc thrashing khi thiếu RAM, thay vì chậm dần. Bật swap **không** phải cách chữa: etcd và kube-apiserver mà bị đẩy ra swap thì vẫn timeout. Cách phòng đúng là control-plane riêng và đủ RAM, `requests` sát thực tế, dành RAM cho hệ thống (hàng 12), và cảnh báo khi RAM node vượt khoảng 85%. Tính năng *NodeSwap* (`LimitedSwap`) chỉ nên cân nhắc cho **worker**, không dùng cho node chạy control-plane hoặc etcd.
 
@@ -1130,6 +1194,7 @@ Với 7 microservice và đầy đủ HA, cần khoảng **64 GB RAM** (3 contro
 - [ ] 2 VM Ubuntu 24.04, IP tĩnh, SSH được từ Windows
 - [ ] Chuẩn bị node (swap, kernel, containerd, kubeadm), chụp snapshot `node-prepared`
 - [ ] `kubeadm init`, `join`, Calico; cả 2 node `Ready`
+- [ ] Kubelet reserved và eviction (mục 7.7): Allocatable nhỏ hơn Capacity khoảng 1000Mi trên cả 2 node
 - [ ] local-path, metrics-server, MetalLB, Traefik có IP `192.168.10.200`
 - [ ] kube-prometheus-stack, CNPG operator
 - [ ] Tầng dữ liệu: 6 database, Kafka, Redis trả `PONG`
